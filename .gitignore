@@ -1,0 +1,11 @@
+state/
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+*.sqlite*
+*-private.json
+*-private.txt
+connector/dist/
+connector/.openai/hosting.local.json

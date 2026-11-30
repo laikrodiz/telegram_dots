@@ -1,0 +1,10 @@
+services:
+  relay:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    init: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    volumes:
+      - ./state:/state

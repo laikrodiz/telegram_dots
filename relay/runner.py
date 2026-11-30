@@ -1,0 +1,33 @@
+import http.client
+import json
+import re
+
+
+
+
+def get_config(f):
+    cfg = json.load(f)
+    if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}\.chatgpt\.site|[a-z0-9][a-z0-9-]{0,62}\.[a-z0-9][a-z0-9-]{0,62}\.chatgpt\.site',cfg.get('site_host','')):
+        raise ValueError('expected your private ChatGPT Sites hostname')
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{3,254}", cfg.get('callback_host', '')):
+        raise ValueError("invalid verified callback host")
+    if not re.fullmatch(r"[0-9a-f]{64}", cfg.get('relay_auth', '')):
+        raise ValueError("invalid relay authentication")
+    if not isinstance(cfg.get('site_auth'), str) or not cfg['site_auth'] or len(cfg['site_auth']) > 4096:
+        raise ValueError("invalid Site authentication")
+    return cfg
+
+def job_request(cfg, op, **options):
+    body = json.dumps({'auth': cfg['relay_auth'], 'op':op, **options}, separators=(',', ':'))
+    conn = http.client.HTTPSConnection(cfg['site_host'], timeout=5)
+    try:
+        conn.request('POST','/api/relay', body, {'Content-Type':'application/json',
+            'OAI-Sites-Authorization':'Bearer '+cfg['site_auth']})
+        res=conn.getresponse()
+        if res.status != 200: raise RuntimeError(f"private_site_http_{res.status}")
+        cap=180_000 if op=='tg_artifact_get' else 24_576
+        raw=res.read(cap+1)
+        if len(raw)>cap: raise RuntimeError("private_site_response_too_large")
+        return json.loads(raw)
+    finally:
+        conn.close()
