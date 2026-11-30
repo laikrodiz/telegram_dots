@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import callback
+import events
 import outbound_artifact
 import telegram_media
 from runner import get_config, job_request
@@ -89,12 +90,12 @@ def eligible(field):
     return bool(field and not (field.get('owner_instruction') or '').strip().startswith('/'))
 
 
-def outer(cfg, event, eid, data, expiry):
+def outer(cfg, event, eid, data, expiry, created):
     if expiry<=int(time.time()*1000): raise ConnectionError('subscription expired')
     if not re.fullmatch(r'jt_[0-9a-f]{32}',data.get('message_key','')):
         raise ValueError('unexpected event key')
     callback.post(event['url'],{cfg['callback_host']},event['secret'],event['id'],eid,
-        {'eventId':eid,'name':LIVE,'timestamp':datetime.datetime.now(datetime.timezone.utc).isoformat(),'data':data,'cursor':None})
+        {'eventId':eid,'name':LIVE,'timestamp':datetime.datetime.fromtimestamp(created,datetime.timezone.utc).isoformat(),'data':data,'cursor':None})
 
 
 def stage_attachment(cfg,bot,update,owner,key,field):
@@ -147,6 +148,7 @@ def reserve_members(cfg, anchor, members):
 def receive(cfg, bot, own, state, dbpath, stop):
     conn=sqlite3.connect(dbpath,timeout=10)
     conn.executescript('CREATE TABLE IF NOT EXISTS offset_state(id INTEGER PRIMARY KEY, n INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, t INTEGER NOT NULL);')
+    events.install(conn)
     conn.execute('CREATE TABLE IF NOT EXISTS active_draft(id INTEGER PRIMARY KEY, key TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0)')
     conn.execute('INSERT OR IGNORE INTO offset_state VALUES(1,?)',(max(0,int(state.get('offset',0))),))
     conn.commit()
@@ -192,11 +194,10 @@ def receive(cfg, bot, own, state, dbpath, stop):
                         if can_append:
                             reserved.update(reserve_members(cfg,key,next_members(updates[i+1:],own,cfg['relay_auth'])))
                         conn.execute('INSERT OR IGNORE INTO pending VALUES(?,?)',(key,int(time.time())))
-                        conn.commit()
-                        outer(cfg,cached,'evt_'+key[3:],{'message_key':key},cached['expires_ms'])
+                        events.enqueue(conn,key)
                         if can_append:
                             conn.execute('UPDATE active_draft SET ready=1 WHERE id=1 AND key=?',(key,))
-                        print('owner event delivered to OpenAI',flush=True)
+                        print('owner event staged',flush=True)
                     else:
                         print('owner message appended to open draft',flush=True)
                 conn.execute('UPDATE offset_state SET n=? WHERE id=1',(n+1,))
@@ -209,6 +210,33 @@ def receive(cfg, bot, own, state, dbpath, stop):
         except Exception as e:
             print('input path retry:',type(e).__name__,flush=True)
             cached=None;stop.wait(3)
+
+
+def callback_delivery(cfg,dbpath,stop):
+    conn=sqlite3.connect(dbpath,timeout=10)
+    events.install(conn)
+    conn.commit()
+    last_cleanup=0
+    try:
+        while not stop.is_set():
+            t=int(time.time())
+            if t-last_cleanup>=60:
+                conn.execute("DELETE FROM event_outbox WHERE created<?",(t-86400,))
+                conn.execute("UPDATE event_outbox SET state='failed' WHERE state='pending' AND created<=?",(t-3600,))
+                conn.commit();last_cleanup=t
+            if conn.execute("SELECT 1 FROM event_outbox WHERE state='pending' AND due<=? LIMIT 1",(t,)).fetchone():
+                try:
+                    dest=job_request(cfg,'get_verified',kind=LIVE).get('job')
+                    if dest:
+                        state=events.dispatch(conn,lambda key,created:outer(cfg,dest,'evt_'+key[3:],
+                          {'message_key':key},dest['expires_ms'],created),t)
+                        if state in ('sent','failed'): print('owner event delivery:',state,flush=True)
+                        if state=='sent':continue
+                except (OSError,ValueError,RuntimeError) as e:
+                    print('callback outbox retry:',type(e).__name__,flush=True)
+                stop.wait(1)
+            else:stop.wait(.20)
+    finally:conn.close()
 
 
 def maintain(cfg, bot, owner, dbpath, stop):
@@ -280,9 +308,10 @@ def main():
     stop=threading.Event()
     a=threading.Thread(target=receive,args=(cfg,bot,owner,state,dp,stop),daemon=True)
     b=threading.Thread(target=maintain,args=(cfg,bot,owner,dp,stop),daemon=True)
-    a.start();b.start()
+    c=threading.Thread(target=callback_delivery,args=(cfg,dp,stop),daemon=True)
+    a.start();b.start();c.start()
     while not stop.wait(1):
-        if not a.is_alive() or not b.is_alive():break
+        if not all(t.is_alive() for t in (a,b,c)):break
     stop.set()
     raise SystemExit(1)
 

@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "name": "Telegram Dots",
+  "version": "0.2.0",
+  "defaultArchitecture": "owner-only ChatGPT Sites + dedicated VPS relay",
+  "requirements": ["Existing Dot with MCP Events", "Private ChatGPT Sites and D1", "Dedicated Telegram bot", "VPS with Python 3.11+ or Docker Compose"],
+  "accountSteps": ["Authorize private Sites and the Dot's event subscription", "Enter the bot token privately", "Send the pairing challenge to the dedicated bot"],
+  "commands": {
+    "preflight": ["python3", "relay/doctor.py"],
+    "testRelay": ["python3", "-m", "unittest", "discover", "-s", "tests", "-v"],
+    "testConnector": ["node", "connector/scripts/test-inbox.mjs"],
+    "buildConnector": ["npm", "--prefix", "connector", "run", "build"],
+    "pair": ["python3", "relay/setup.py"],
+    "startWithDocker": ["docker", "compose", "up", "--build", "-d"],
+    "startWithoutDocker": ["python3", "relay/telegram_worker.py"]
+  },
+  "verify": ["Owner-only Site access", "Subscription callback verified", "One real Telegram reply from the same existing Dot", "No duplicate after restart"],
+  "never": ["Expose secrets, chat data or private deployment information", "Start two pollers for one bot", "Use a public Site", "Create a model API key", "Touch an unrelated service"]
+}

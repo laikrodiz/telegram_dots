@@ -31,7 +31,7 @@ async function mcp(request,env) {
   const err=(code,message,data)=>output({jsonrpc:'2.0',id,error:{code,message,data}});
   if (!rpc || rpc.jsonrpc!=='2.0' || typeof rpc.method!=='string') return err(-32600,'Invalid Request');
   switch(rpc.method) {
-    case 'initialize': return ok({protocolVersion:'2025-03-26',capabilities:{tools:{},events:{}},serverInfo:{name:'telegram-dots',version:'0.1.0'}});
+    case 'initialize': return ok({protocolVersion:'2025-03-26',capabilities:{tools:{},events:{}},serverInfo:{name:'telegram-dots',version:'0.2.0'}});
     case 'notifications/initialized': return new Response(null,{status:202});
     case 'server/discover': return ok({resultType:'complete',supportedVersions:['2026-07-28'],capabilities:{tools:{},events:{}}});
     case 'ping': return ok({});
@@ -53,6 +53,6 @@ export default {async fetch(request,env) {
     if(!request.headers.get('oai-authenticated-user-id'))return output({error:'unauthorized'},403);
     return mcp(request,env);
   }
-  if(pathname==='/' && request.method==='GET') return output({service:'Telegram Dots',version:'0.1.0'});
+  if(pathname==='/' && request.method==='GET') return output({service:'Telegram Dots',version:'0.2.0'});
   return output({error:'not_found'},404);
 }};

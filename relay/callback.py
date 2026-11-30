@@ -82,6 +82,11 @@ def encode(secret, subscription_id, message_id, data, now=None):
                   "X-MCP-Subscription-Id": subscription_id}
 
 
+class CallbackHttpError(ConnectionError):
+    def __init__(self,status):
+        self.status=status
+        super().__init__('callback HTTP rejection')
+
 def post(url, allowed_hosts, secret, subscription_id, message_id, data,
          *, resolver=socket.getaddrinfo, connection=PinnedConnection):
     host, path = destination(url, allowed_hosts)
@@ -92,7 +97,7 @@ def post(url, allowed_hosts, secret, subscription_id, message_id, data,
         conn.request("POST", path, body=body, headers=headers)
         response = conn.getresponse()
         if not (200 <= response.status < 300):
-            raise ConnectionError("callback rejected request")
+            raise CallbackHttpError(response.status)
         raw = response.read(4097)
         if len(raw) > 4096:
             raise ConnectionError("callback response exceeded limit")
