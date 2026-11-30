@@ -35,7 +35,7 @@ async function mcp(request,env) {
     case 'notifications/initialized': return new Response(null,{status:202});
     case 'server/discover': return ok({resultType:'complete',supportedVersions:['2026-07-28'],capabilities:{tools:{},events:{}}});
     case 'ping': return ok({});
-    case 'tools/list': return ok({tools:[tool,tgRead,tgReply,mediaRead,alertPrefs,alertStatus,alertSend,alertReceipt,remindReserve,remindFire,remindCancel,remindStatus,groupRead,groupReply,fixture]});
+    case 'tools/list': return ok({tools:[tgRead,tgReply,mediaRead]});
     case 'tools/call':
       if ([tgRead.name,tgReply.name,mediaRead.name].includes(rpc.params?.name))return tgTool(env,request,rpc.params,ok,err);
       return err(-32602,'Unknown tool');

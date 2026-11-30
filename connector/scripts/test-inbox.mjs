@@ -22,6 +22,8 @@ const denied=await http('/mcp',{jsonrpc:'2.0',id:1,method:'tools/list'});
 assert.equal(denied.status,403);
 const announce=await (await http('/mcp',{jsonrpc:'2.0',id:1,method:'events/list'},{'oai-authenticated-user-id':'synthetic-owner'})).json();
 assert.equal(announce.result.events[0].name,'dots.telegram.message');
+const advertised=await (await http('/mcp',{jsonrpc:'2.0',id:1,method:'tools/list'},{'oai-authenticated-user-id':'synthetic-owner'})).json();
+assert.deepEqual(advertised.result.tools.map(x=>x.name),['dots_telegram_read','dots_telegram_reply','dots_telegram_media']);
 assert.equal((await http('/api/relay',{op:'get_verified',auth:'0'.repeat(64)})).status,403);
 const companion='jt_'+'a'.repeat(32), anchor='jt_'+'b'.repeat(32);
 const part={op:'tg_enqueue',id:companion,message_id:12,text:'Forwarded product photo',forwarded:true,quoted:false,bundle_companion:true};
