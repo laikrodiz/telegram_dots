@@ -8,3 +8,6 @@ services:
     cap_drop: [ALL]
     volumes:
       - ./state:/state
+      - ./models:/models:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=192m,mode=1777

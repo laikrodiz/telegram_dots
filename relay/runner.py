@@ -1,5 +1,7 @@
 import http.client
 import json
+import os
+from pathlib import Path
 import re
 
 
@@ -15,6 +17,12 @@ def get_config(f):
         raise ValueError("invalid relay authentication")
     if not isinstance(cfg.get('site_auth'), str) or not cfg['site_auth'] or len(cfg['site_auth']) > 4096:
         raise ValueError("invalid Site authentication")
+    for key in ('enable_forwards','enable_groups'):
+        if type(cfg.get(key,False)) is not bool:raise ValueError('privacy setting must be a boolean')
+    for key,env in (('asr_python','BRIDGE_ASR_PYTHON'),('asr_model','BRIDGE_ASR_MODEL')):
+        value=cfg.get(key) or os.environ.get(env)
+        if value is not None and (not isinstance(value,str) or not Path(value).is_absolute()):raise ValueError('speech tools need absolute local paths')
+        if value:cfg[key]=value
     return cfg
 
 def job_request(cfg, op, **options):

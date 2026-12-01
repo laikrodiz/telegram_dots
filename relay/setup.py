@@ -30,7 +30,10 @@ def configure():
     if not re.fullmatch(r'[A-Za-z0-9_]{5,32}',username):raise ValueError('invalid bot username')
     bot=Bot(token)
     bot.verify(username)
+    group=input('Enable group replies with per-sender consent? [y/N]: ').strip().lower()=='y'
+    forward=input('Enable verified forwards with original-author consent? [y/N]: ').strip().lower()=='y'
     cfg=get_config(io.StringIO(json.dumps({
+        'enable_groups':group,'enable_forwards':forward,
         'site_host':input('Private Sites hostname (no https:// or path): ').strip(),
         'callback_host':input('Verified OpenAI webhook hostname: ').strip(),
         'site_auth':getpass('Private Sites service bearer: ').strip(),

@@ -5,6 +5,7 @@ import app from '../worker/index.js';
 
 const db=new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('../drizzle/0000_bridge.sql',import.meta.url),'utf8'));
+db.exec(readFileSync(new URL('../drizzle/0001_groups.sql',import.meta.url),'utf8'));
 function fake(db){
  function prepare(sql){return {bind(...args){const s=db.prepare(sql);return {first:async()=>s.get(...args)??null,run:async()=>({meta:{changes:Number(s.run(...args).changes)}}),all:async()=>({results:s.all(...args)})};},all:async()=>({results:db.prepare(sql).all()})};}
  return {prepare,batch:async stmts=>Promise.all(stmts.map(s=>s.run()))};
@@ -23,7 +24,7 @@ assert.equal(denied.status,403);
 const announce=await (await http('/mcp',{jsonrpc:'2.0',id:1,method:'events/list'},{'oai-authenticated-user-id':'synthetic-owner'})).json();
 assert.equal(announce.result.events[0].name,'dots.telegram.message');
 const advertised=await (await http('/mcp',{jsonrpc:'2.0',id:1,method:'tools/list'},{'oai-authenticated-user-id':'synthetic-owner'})).json();
-assert.deepEqual(advertised.result.tools.map(x=>x.name),['dots_telegram_read','dots_telegram_reply','dots_telegram_media']);
+assert.deepEqual(advertised.result.tools.map(x=>x.name),['dots_telegram_read','dots_telegram_reply','dots_telegram_media','dots_telegram_group_read','dots_telegram_group_reply']);
 assert.equal((await http('/api/relay',{op:'get_verified',auth:'0'.repeat(64)})).status,403);
 const companion='jt_'+'a'.repeat(32), anchor='jt_'+'b'.repeat(32);
 const part={op:'tg_enqueue',id:companion,message_id:12,text:'Forwarded product photo',forwarded:true,quoted:false,bundle_companion:true};
@@ -116,3 +117,16 @@ assert.equal((await relay({op:'tg_finish_reply',id:artAnchor,state:'sent'})).acc
 assert.equal(db.prepare('SELECT COUNT(*) AS n FROM dots_telegram_media_part WHERE id=?').get(art).n,0);
 assert.equal((await relay({op:'tg_artifact_get',id:art,index:0})).data,null);
 console.log('Outbound attachment exact anchor, private claimed access, duplicate and cleanup verified.');
+const group='jg_'+'12345678'.repeat(4);
+const g={op:'tg_group_enqueue',id:group,message_id:7,actor_id:11,chat_id:-1234,thread_id:9,text:'Group fixture'};
+assert.equal((await relay(g)).accepted,true);
+assert.equal((await rpc('dots_telegram_group_read',{group_message_key:group})).text,'Group fixture');
+assert.equal((await rpc('dots_telegram_group_reply',{group_message_key:group,text:'Public answer'})).status,'queued');
+const gr=(await relay({op:'tg_group_claim'})).job;
+assert.deepEqual([gr.chat_id,gr.actor_id,gr.message_id,gr.thread_id],[-1234,11,7,9]);
+assert.equal((await relay({op:'tg_claim_reply'})).job,null);
+assert.equal((await relay({op:'tg_group_finish',id:group,state:'sent'})).accepted,true);
+const extractId='jt_'+'ef'.repeat(16);
+await relay({...own,id:extractId,message_id:401,processed_attachment:{kind:'pdf_text',text:'Sample only'}});
+assert.deepEqual((await rpc('dots_telegram_read',{message_key:extractId})).processed_attachment,{kind:'pdf_text',text:'Sample only'});
+console.log('Group transport isolated; local extraction text round trip verified.');

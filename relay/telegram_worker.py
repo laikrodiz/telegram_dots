@@ -14,12 +14,16 @@ import time
 from pathlib import Path
 
 import callback
+import consent
+import group_gate
+import process_media
 import events
 import outbound_artifact
 import telegram_media
 from runner import get_config, job_request
 
 LIVE = 'dots.telegram.message'
+GROUP = 'dots.telegram.group'
 
 class ApiError(Exception):
     def __init__(self, status=0):
@@ -67,27 +71,30 @@ def read_state(path):
     return o,owner
 
 
-def parse_update(update, owner):
+def parse_update(update, owner, allow_forward=False):
     m=update.get('message') or {}
     origin=m.get('from') or {}
     chat=m.get('chat') or {}
     if chat.get('type')!='private' or chat.get('id')!=owner['chat_id'] or origin.get('id')!=owner['user_id'] or origin.get('is_bot') is not False:
         return None
-    # Only content the verified owner sends directly. Forwards and quotes can contain others' data.
-    if any(k in m for k in ('forward_origin','forward_from','forward_from_chat','forward_sender_name','forward_date',
-                             'is_automatic_forward','forward_signature','forward_from_message_id','quote','external_reply','reply_to_message')):
+    forwarded=any(k in m for k in ('forward_origin','forward_from','forward_from_chat','forward_sender_name',
+                                    'forward_date','is_automatic_forward','forward_signature','forward_from_message_id'))
+    if (forwarded and not allow_forward) or any(k in m for k in ('quote','external_reply')):
         return None
+    if 'reply_to_message' in m:
+        prior=m['reply_to_message']
+        if not isinstance(prior,dict) or (prior.get('chat') or {}).get('id')!=owner['chat_id']:return None
     own=m.get('text') or m.get('caption')
     text=own.encode('utf-16-le')[:8192].decode('utf-16-le',errors='ignore') if isinstance(own,str) else None
     if not text and not any(m.get(k) is not None for k in ('voice','photo','document')):return None
     mid=m.get('message_id')
     if type(mid) is not int or mid<=0:return None
-    return {'message_id':mid,'text':text or '[Telegram attachment]','forwarded':False,'quoted':False,
-            'owner_instruction':text,'reply_context':None,'command':None}
+    return {'message_id':mid,'text':text or '[Telegram attachment]','forwarded':forwarded,'quoted':bool(m.get('reply_to_message')),
+            'owner_instruction':None if forwarded else text,'reply_context':None,'command':None}
 
 
 def eligible(field):
-    return bool(field and not (field.get('owner_instruction') or '').strip().startswith('/'))
+    return bool(field and not field['quoted'] and not (field.get('owner_instruction') or '').strip().startswith('/'))
 
 
 def outer(cfg, event, eid, data, expiry, created):
@@ -110,6 +117,12 @@ def stage_attachment(cfg,bot,update,owner,key,field):
         return
     kind='photo' if downloaded.kind=='image' else downloaded.kind
     blob=downloaded.data
+    if kind in ('pdf','voice'):
+        try:
+            extracted=process_media.process(kind,blob,cfg)
+            if extracted:field['processed_attachment']=extracted
+        except (OSError,ValueError,TimeoutError):
+            field['media_error']='Local processing unavailable or incomplete; the private original is still attached.'
     if kind=='photo' and len(blob)<=220*1024:
         field['media']={'kind':kind,'mime':downloaded.mime,'data':base64.b64encode(blob).decode()}
         return
@@ -128,11 +141,11 @@ def draft_key(secret, n):
     return 'jt_'+hmac.new(bytes.fromhex(secret),str(n).encode(),hashlib.sha256).hexdigest()[:32]
 
 
-def next_members(updates, own, secret):
+def next_members(updates, own, secret, parser):
     keys=[]
     for update in updates[:11]:
         n=update.get('update_id')
-        if type(n) is not int or not eligible(parse_update(update,own)):
+        if type(n) is not int or not eligible(parser(update)):
             break
         keys.append(draft_key(secret,n))
     return keys
@@ -145,10 +158,65 @@ def reserve_members(cfg, anchor, members):
         raise RuntimeError('draft append retry')
     return value.get('members',[])
 
-def receive(cfg, bot, own, state, dbpath, stop):
+def notify(bot,m,text):
+    chat=m.get('chat') or {}
+    args={'chat_id':chat['id'],'text':text,'reply_parameters':{'message_id':m['message_id'],'allow_sending_without_reply':False}}
+    if type(m.get('message_thread_id')) is int:args['message_thread_id']=m['message_thread_id']
+    try:bot.call('sendMessage',args,timeout=6)
+    except ApiError:pass
+
+def gate_owner(db,cfg,bot,update,own,*,notice=True):
+    m=update.get('message') or {}
+    who=m.get('from') or {}
+    c=m.get('chat') or {}
+    if not (c.get('type')=='private' and c.get('id')==own['chat_id'] and who.get('id')==own['user_id'] and who.get('is_bot') is False):
+        return None
+    if not group_gate.sent_forward(m):
+        return parse_update(update,own)
+    if not cfg.get('enable_forwards'):return None
+    origin=consent.forward_identity(m,cfg['relay_auth'])
+    if not origin:
+        if notice:notify(bot,m,'I can only process forwards with a verified Telegram author and their permission.')
+        return None
+    author,code=origin
+    if author!=own['user_id'] and not consent.forward_request(db,author,code):
+        if notice:notify(bot,m,'I have not shared this item. If the original author wants the item processed by ChatGPT, ask them to DM this bot: /dots_allow_forward '+code+' . This applies only to this item for one hour. Reforward it after they consent.')
+        return None
+    return parse_update(update,own,allow_forward=True)
+
+def ingest_group(db,cfg,bot,update,own,bot_id,name):
+    if not cfg.get('enable_groups'):return
+    if update.get('my_chat_member'):
+        old=update['my_chat_member'];cid=group_gate.group_id(old)
+        state=group_gate.membership(db,update,own['user_id'],bot_id)
+        if state=='revoked':
+            db.execute('DELETE FROM dots_group_consent WHERE chat=?',(cid,));db.commit()
+        return
+    m=update.get('message') or {}
+    chat=group_gate.group_id(m);who=group_gate.human_sender(m)
+    if chat is None or who is None or not group_gate.is_active(db,chat) or group_gate.sent_forward(m):return
+    note=consent.group_command(db,m,chat,who,name)
+    if note:
+        notify(bot,m,note);return
+    row=group_gate.check(db,m,bot_id,name)
+    if not row:return
+    if not consent.group_allowed(db,chat,who):
+        if consent.group_notice(db,chat,who):
+            notify(bot,m,'I did not send your message to ChatGPT. To opt in for messages you address to this bot in this group, use /dots_consent@'+name+' and resend. Replies are public to this group. Withdraw with /dots_revoke@'+name+'.')
+        return
+    dest=job_request(cfg,'get_verified',kind=GROUP).get('job')
+    if not dest:return
+    key='jg_'+hmac.new(bytes.fromhex(cfg['relay_auth']),('group:'+str(update['update_id'])).encode(),hashlib.sha256).hexdigest()[:32]
+    if not job_request(cfg,'tg_group_enqueue',id=key,actor_id=who,**row).get('accepted'):raise RuntimeError('group queue rejected')
+    events.enqueue(db,key)
+    group_gate.admit(db,chat)
+
+def receive(cfg, bot, own, state, dbpath, stop, bot_id, name):
     conn=sqlite3.connect(dbpath,timeout=10)
     conn.executescript('CREATE TABLE IF NOT EXISTS offset_state(id INTEGER PRIMARY KEY, n INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, t INTEGER NOT NULL);')
     events.install(conn)
+    group_gate.install(conn)
+    consent.install(conn)
     conn.execute('CREATE TABLE IF NOT EXISTS active_draft(id INTEGER PRIMARY KEY, key TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0)')
     conn.execute('INSERT OR IGNORE INTO offset_state VALUES(1,?)',(max(0,int(state.get('offset',0))),))
     conn.commit()
@@ -158,7 +226,7 @@ def receive(cfg, bot, own, state, dbpath, stop):
             cached=job_request(cfg,'get_verified',kind=LIVE).get('job')
             if not cached: stop.wait(3);continue
             offset=conn.execute('SELECT n FROM offset_state WHERE id=1').fetchone()[0]
-            params={'offset':offset,'timeout':12,'limit':20,'allowed_updates':['message']}
+            params={'offset':offset,'timeout':12,'limit':20,'allowed_updates':['message','my_chat_member'] if cfg.get('enable_groups') else ['message']}
             updates=bot.call('getUpdates',params,timeout=19)
             if updates:
                 cached=job_request(cfg,'get_verified',kind=LIVE).get('job')
@@ -167,7 +235,12 @@ def receive(cfg, bot, own, state, dbpath, stop):
             for i,update in enumerate(updates):
                 n=update.get('update_id')
                 if type(n) is not int or n<offset: continue
-                try: field=parse_update(update,own)
+                m=update.get('message') or {}
+                ingest_group(conn,cfg,bot,update,own,bot_id,name)
+                author=consent.author_command(conn,m) if cfg.get('enable_forwards') else None
+                if author:notify(bot,m,author)
+                parser=lambda u:gate_owner(conn,cfg,bot,u,own,notice=False)
+                try: field=None if author else gate_owner(conn,cfg,bot,update,own)
                 except UnicodeError: field=None
                 if field:
                     key=draft_key(cfg['relay_auth'],n)
@@ -178,7 +251,7 @@ def receive(cfg, bot, own, state, dbpath, stop):
                         reserved.clear()
                     existing=conn.execute('SELECT key,ready FROM active_draft WHERE id=1').fetchone() if can_append else None
                     if existing and existing[1] and existing[0]!=key and key not in reserved:
-                        members=[key]+next_members(updates[i+1:i+11],own,cfg['relay_auth'])
+                        members=[key]+next_members(updates[i+1:i+11],own,cfg['relay_auth'],parser)
                         reserved.update(reserve_members(cfg,existing[0],members))
                     companion=key in reserved
                     if companion:
@@ -192,7 +265,7 @@ def receive(cfg, bot, own, state, dbpath, stop):
                         raise RuntimeError('queue failure')
                     if not companion:
                         if can_append:
-                            reserved.update(reserve_members(cfg,key,next_members(updates[i+1:],own,cfg['relay_auth'])))
+                            reserved.update(reserve_members(cfg,key,next_members(updates[i+1:],own,cfg['relay_auth'],parser)))
                         conn.execute('INSERT OR IGNORE INTO pending VALUES(?,?)',(key,int(time.time())))
                         events.enqueue(conn,key)
                         if can_append:
@@ -225,13 +298,23 @@ def callback_delivery(cfg,dbpath,stop):
                 conn.execute("UPDATE event_outbox SET state='failed' WHERE state='pending' AND created<=?",(t-3600,))
                 conn.commit();last_cleanup=t
             if conn.execute("SELECT 1 FROM event_outbox WHERE state='pending' AND due<=? LIMIT 1",(t,)).fetchone():
+                def deliver(key,created):
+                    if key.startswith('jg_'):
+                        if not cfg.get('enable_groups') or t-created>=840:raise callback.CallbackHttpError(410)
+                        kind=GROUP
+                    else:kind=LIVE
+                    dest=job_request(cfg,'get_verified',kind=kind).get('job')
+                    if not dest:raise ConnectionError('subscription unavailable')
+                    if kind==LIVE:
+                        outer(cfg,dest,'evt_'+key[3:],{'message_key':key},dest['expires_ms'],created)
+                    else:
+                        callback.post(dest['url'],{cfg['callback_host']},dest['secret'],dest['id'],'evt_'+key[3:],
+                          {'eventId':'evt_'+key[3:],'name':GROUP,'timestamp':datetime.datetime.fromtimestamp(created,datetime.timezone.utc).isoformat(),
+                           'data':{'group_message_key':key},'cursor':None})
                 try:
-                    dest=job_request(cfg,'get_verified',kind=LIVE).get('job')
-                    if dest:
-                        state=events.dispatch(conn,lambda key,created:outer(cfg,dest,'evt_'+key[3:],
-                          {'message_key':key},dest['expires_ms'],created),t)
-                        if state in ('sent','failed'): print('owner event delivery:',state,flush=True)
-                        if state=='sent':continue
+                    state=events.dispatch(conn,deliver,t)
+                    if state in ('sent','failed'): print('event delivery:',state,flush=True)
+                    if state=='sent':continue
                 except (OSError,ValueError,RuntimeError) as e:
                     print('callback outbox retry:',type(e).__name__,flush=True)
                 stop.wait(1)
@@ -242,11 +325,16 @@ def callback_delivery(cfg,dbpath,stop):
 def maintain(cfg, bot, owner, dbpath, stop):
     conn=sqlite3.connect(dbpath,timeout=10)
     conn.execute('CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, t INTEGER NOT NULL)')
+    group_gate.install(conn)
+    consent.install(conn)
     conn.commit()
+    group_poll=0.0
     typing_last=-10.0
     while not stop.is_set():
         try:
             job=job_request(cfg,'claim',kind=LIVE).get('job')
+            if not job and cfg.get('enable_groups'):
+                job=job_request(cfg,'claim',kind=GROUP).get('job')
             if job:
                 good=False
                 try:
@@ -289,6 +377,19 @@ def maintain(cfg, bot, owner, dbpath, stop):
                         bot.call('sendChatAction',{'chat_id':owner['chat_id'],'action':'typing'},timeout=3)
                         print('typing action accepted',flush=True)
                     except ApiError: pass
+            if cfg.get('enable_groups') and time.monotonic()-group_poll>=2:
+                group_poll=time.monotonic()
+                group=job_request(cfg,'tg_group_claim').get('job')
+                if group:
+                    status='cancelled'
+                    if group_gate.is_active(conn,group['chat_id']) and consent.group_allowed(conn,group['chat_id'],group['actor_id']):
+                        args={'chat_id':group['chat_id'],'text':group['text'],
+                              'reply_parameters':{'message_id':group['message_id'],'allow_sending_without_reply':False}}
+                        if group.get('thread_id'):args['message_thread_id']=group['thread_id']
+                        try:
+                            bot.call('sendMessage',args,timeout=10);status='sent'
+                        except ApiError as e:status='rejected' if 400<=e.status<500 else 'delivery_unknown'
+                    job_request(cfg,'tg_group_finish',id=group['id'],state=status)
             stop.wait(.65 if job else 1.15)
         except Exception as e:
             print('relay retry:',type(e).__name__,flush=True);stop.wait(3)
@@ -301,12 +402,14 @@ def main():
     with (cwd/'relay-private.json').open() as f: cfg=get_config(f)
     state, owner=read_state(cwd/'owner-private.json')
     bot=Bot((cwd/'bot-private.txt').read_text().strip())
-    bot.verify(state['bot_username'])
+    info=bot.verify(state['bot_username'])
+    if cfg.get('enable_groups') and (info.get('can_join_groups') is not True or info.get('can_read_all_group_messages') is True):
+        raise ValueError('groups require Telegram Privacy Mode and permission to join groups')
     print('Configured bot verified; no webhook changed',flush=True)
     if sys.argv[1:] == ['preflight']: return
     dp=cwd/'bridge.sqlite'
     stop=threading.Event()
-    a=threading.Thread(target=receive,args=(cfg,bot,owner,state,dp,stop),daemon=True)
+    a=threading.Thread(target=receive,args=(cfg,bot,owner,state,dp,stop,info['id'],state['bot_username'].casefold()),daemon=True)
     b=threading.Thread(target=maintain,args=(cfg,bot,owner,dp,stop),daemon=True)
     c=threading.Thread(target=callback_delivery,args=(cfg,dp,stop),daemon=True)
     a.start();b.start();c.start()

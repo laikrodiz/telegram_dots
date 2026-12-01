@@ -30,7 +30,7 @@ export async function subscribe(env,request,params,ok,err) {
   const no=()=>err(-32015,'Callback verification did not complete.',{reason:'challenge_failed'});
   if(!ready(env)) return no();
   const who=request.headers.get('oai-authenticated-user-id');
-  if(!who || params?.name!=='dots.telegram.message' || (params.arguments && Object.keys(params.arguments).length) || params.delivery?.mode!=='webhook') return err(-32602,'Invalid subscription');
+  if(!who || !['dots.telegram.message','dots.telegram.group'].includes(params?.name) || (params.arguments && Object.keys(params.arguments).length) || params.delivery?.mode!=='webhook') return err(-32602,'Invalid subscription');
   const {url,secret}=params.delivery;
   let u;
   try {
@@ -74,7 +74,7 @@ export async function unsubscribe(env,request,params,ok,err) {
   const who=request.headers.get('oai-authenticated-user-id');
   if(!who)return err(-32602,'Invalid subscription owner');
   let id=params?.id??params?.subscriptionId;
-  if(!id&&params?.name==='dots.telegram.message'&&typeof params?.delivery?.url==='string'&&params.delivery.url.length<=2048){
+  if(!id&&['dots.telegram.message','dots.telegram.group'].includes(params?.name)&&typeof params?.delivery?.url==='string'&&params.delivery.url.length<=2048){
     const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(who+'\n'+params.delivery.url+'\n'+params.name)));
     id='sub_'+Array.from(hash.slice(0,24),x=>x.toString(16).padStart(2,'0')).join('');
   }
@@ -92,13 +92,14 @@ export async function relay(env,request) {
     p=JSON.parse(dec.decode(data.subarray(0,length)));
   }catch{return reply({error:'bad_request'},400);}
   if(!safeToken(p?.auth,env.BRIDGE_RELAY_TOKEN))return reply({error:'unauthorized'},403);
+  if (typeof p.op==='string'&&p.op.startsWith('tg_group_')) return groupRelay(env,p);
   if (typeof p.op==='string'&&p.op.startsWith('tg_')) return tgRelay(env,p);
   const now=Date.now();
   await env.DB.prepare('DELETE FROM dots_relay_test WHERE expires_ms < ?').bind(now).run();
   if(p.op==='claim'||p.op==='get_verified'){
     const state=p.op==='claim'?'pending':'verified';
     const kind=p.kind??'dots.telegram.message';
-    if(kind!=='dots.telegram.message')return reply({error:'invalid_kind'},400);
+    if(!['dots.telegram.message','dots.telegram.group'].includes(kind))return reply({error:'invalid_kind'},400);
     const row=await env.DB.prepare('SELECT id, sealed, expires_ms FROM dots_relay_test WHERE state=? AND hostname=? AND kind=? ORDER BY expires_ms DESC LIMIT 1').bind(state,env.BRIDGE_CALLBACK_HOST??'',kind).first();
     if(!row)return reply({job:null});
     if(p.op==='claim'){
@@ -142,7 +143,7 @@ function bundleIds(raw,id) {
 }
 function messageView(v,row) {
   return {text:v.text,forwarded:v.forwarded,quoted:v.quoted,owner_instruction:v.owner_instruction??null,
-    reply_context:v.reply_context??null,command:v.command??null,attachment:row.media_kind??null,media_error:v.media_error??null};
+    reply_context:v.reply_context??null,command:v.command??null,attachment:row.media_kind??null,media_error:v.media_error??null,processed_attachment:v.processed_attachment??null};
 }
 const draftWindow=12_000;
 const draftQuiet=1_000;
@@ -262,7 +263,10 @@ async function tgRelay(env,p) {
       owner_instruction:textOk(p.owner_instruction,4096)?p.owner_instruction:null,
       reply_context:textOk(p.reply_context,3500)?p.reply_context:null,
       command:p.command&&['track','draft','remind'].includes(p.command.intent)?{intent:p.command.intent,when:textOk(p.command.when,140)?p.command.when:null}:null,
-      media_error:textOk(p.media_error,150)?p.media_error:null, bundle_members:members,
+      media_error:textOk(p.media_error,150)?p.media_error:null,
+      processed_attachment:p.processed_attachment&&['transcript','pdf_text','pdf_ocr'].includes(p.processed_attachment.kind)&&textOk(p.processed_attachment.text,12000)?
+        {kind:p.processed_attachment.kind,text:p.processed_attachment.text}:null,
+      bundle_members:members,
       draft:p.live_draft===true&&!companion&&!members.length?{start:Date.now(),last:Date.now()}:null});
     await env.DB.prepare("INSERT INTO dots_telegram_queue(id,content,expires_ms,media_kind,media_sealed,state) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING")
       .bind(id,c,Date.now()+60*60_000,d?.kind??null,d?await seal(env,id,d):null,companion?'companion':'received').run();
@@ -385,3 +389,54 @@ async function stagePart(env,p,artifact=false){
 }
 const reminderId=/^jr_[a-f0-9]{48}$/;
 const DAY=24*60*60_000;
+const groupKey=/^jg_[0-9a-f]{32}$/;
+async function sweepGroups(env){
+  return env.DB.prepare('DELETE FROM dots_telegram_group_queue WHERE expires_ms<?').bind(Date.now()).run();
+}
+export async function groupTool(env,req,params,ok,err){
+  if(!ready(env)||!mcpPrincipal(req))return err(-32603,'Unavailable');
+  const a=params.arguments??{},id=a.group_message_key;
+  const out=d=>contentResult(ok,[jsonPart(d)]);
+  if(!groupKey.test(id??''))return err(-32602,'Invalid group message key');
+  await sweepGroups(env);
+  const row=await env.DB.prepare('SELECT content,state FROM dots_telegram_group_queue WHERE id=? AND expires_ms>?').bind(id,Date.now()).first();
+  if(!row)return out({status:'not_found'});
+  if(params.name==='dots_telegram_group_read'){
+    if(row.state!=='received')return out({status:row.state});
+    const v=await open(env,id,row.content);
+    return out({status:'received',text:v.text});
+  }
+  if(params.name==='dots_telegram_group_reply'){
+    if(!textOk(a.text,1200))return err(-32602,'Invalid group reply');
+    const changed=await env.DB.prepare("UPDATE dots_telegram_group_queue SET state='reply_ready',response=? WHERE id=? AND state='received' AND expires_ms>?")
+      .bind(await seal(env,id,{text:a.text}),id,Date.now()).run();
+    return out({status:changed.meta.changes===1?'queued':'already_handled'});
+  }
+  return err(-32602,'Unknown group tool');
+}
+async function groupRelay(env,p){
+  await sweepGroups(env);
+  const id=p?.id,now=Date.now();
+  if(p.op==='tg_group_enqueue'){
+    if(!groupKey.test(id??'')||!Number.isSafeInteger(p.chat_id)||p.chat_id>=0||
+       !Number.isSafeInteger(p.message_id)||p.message_id<=0||!Number.isSafeInteger(p.actor_id)||p.actor_id<=0||!textOk(p.text,1600)||
+       (p.thread_id!==null&&(!Number.isSafeInteger(p.thread_id)||p.thread_id<=0)))return reply({error:'invalid_group_message'},400);
+    const c=await seal(env,id,{chat_id:p.chat_id,message_id:p.message_id,actor_id:p.actor_id,thread_id:p.thread_id,text:p.text});
+    await env.DB.prepare('INSERT INTO dots_telegram_group_queue(id,content,expires_ms) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING')
+      .bind(id,c,now+15*60_000).run();
+    return reply({accepted:true});
+  }
+  if(p.op==='tg_group_claim'){
+    const row=await env.DB.prepare("SELECT id,content,response FROM dots_telegram_group_queue WHERE state='reply_ready' AND expires_ms>? ORDER BY expires_ms LIMIT 1").bind(now).first();
+    if(!row)return reply({job:null});
+    const c=await env.DB.prepare("UPDATE dots_telegram_group_queue SET state='sending' WHERE id=? AND state='reply_ready' AND expires_ms>?").bind(row.id,now).run();
+    if(c.meta.changes!==1)return reply({job:null});
+    const v=await open(env,row.id,row.content), answer=await open(env,row.id,row.response);
+    return reply({job:{id:row.id,chat_id:v.chat_id,message_id:v.message_id,actor_id:v.actor_id,thread_id:v.thread_id,text:answer.text}});
+  }
+  if(p.op==='tg_group_finish'&&groupKey.test(id??'')&&['sent','rejected','delivery_unknown','cancelled'].includes(p.state)){
+    const c=await env.DB.prepare("UPDATE dots_telegram_group_queue SET state=?,content='',response=NULL WHERE id=? AND state='sending'").bind(p.state,id).run();
+    return reply({accepted:c.meta.changes===1});
+  }
+  return reply({error:'invalid_group_action'},400);
+}

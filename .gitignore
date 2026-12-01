@@ -9,3 +9,4 @@ __pycache__/
 *-private.txt
 connector/dist/
 connector/.openai/hosting.local.json
+models/
