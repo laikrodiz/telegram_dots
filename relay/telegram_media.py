@@ -2,16 +2,19 @@
 from dataclasses import dataclass
 import http.client
 import re
+import subprocess
+from process_media import executable
 
 HOST = "api.telegram.org"
-LIMITS = {"voice": 2 << 20, "image": 4 << 20, "pdf": 8 << 20}
+LIMITS = {"voice": 2 << 20, "image": 4 << 20, "pdf": 8 << 20, "sticker": 512 << 10}
 ALLOWED = {
     "voice": {"audio/ogg", "audio/opus", "application/ogg"},
     "image": {"image/jpeg", "image/png"},
     "pdf": {"application/pdf"},
+    "sticker": {"image/webp", "image/png", "image/jpeg"},
 }
-DIRS = {"voice": {"voice", "audio"}, "image": {"photos", "documents"}, "pdf": {"documents"}}
-EXT = {"voice": {"oga", "ogg", "opus"}, "image": {"jpg", "jpeg", "png"}, "pdf": {"pdf"}}
+DIRS = {"voice": {"voice", "audio"}, "image": {"photos", "documents"}, "pdf": {"documents"}, "sticker": {"stickers", "thumbnails", "thumbs", "photos"}}
+EXT = {"voice": {"oga", "ogg", "opus"}, "image": {"jpg", "jpeg", "png"}, "pdf": {"pdf"}, "sticker": {"webp", "png", "jpg", "jpeg"}}
 FILE_ID = re.compile(r"[A-Za-z0-9_-]{1,512}", re.ASCII)
 BASENAME = re.compile(r"[A-Za-z0-9_-]{1,160}\.[A-Za-z0-9]{1,6}", re.ASCII)
 TOKEN = re.compile(r"[0-9]{1,24}:[A-Za-z0-9_-]{16,128}", re.ASCII)
@@ -62,6 +65,49 @@ def _one(kind, m, *, optional_mime=False):
     return Media(kind, f, _size(m.get("file_size"), LIMITS[kind]), mime)
 
 
+def sticker_hint(value):
+    v=_dict(value)
+    e=v.get('emoji')
+    # Only emoji-like code points and selectors; never copy pack names or arbitrary text.
+    if not (isinstance(e,str) and 1<=len(e)<=16 and
+            re.fullmatch(r'[‍⃣☀-⟿️🀀-🫿0-9#*]+',e) and
+            any(ord(c)>=0x2600 and ord(c)!=0xfe0f for c in e)):
+        e=None
+    kind='video' if v.get('is_video') is True else 'animated' if v.get('is_animated') is True else 'static'
+    return '[Telegram '+kind+' sticker'+(' '+e if e else '')+']'
+
+
+def _sticker_pixel_size(data):
+    if data.startswith(b'RIFF') and data[8:12]==b'WEBP' and len(data)>=30 and int.from_bytes(data[4:8],'little')+8==len(data):
+        if data[12:16]==b'VP8X' and not (data[20]&2):
+            return 1+int.from_bytes(data[24:27],'little'),1+int.from_bytes(data[27:30],'little')
+        if data[12:16]==b'VP8 ' and data[23:26]==b'\x9d\x01\x2a':
+            return int.from_bytes(data[26:28],'little')&16383,int.from_bytes(data[28:30],'little')&16383
+        if data[12:16]==b'VP8L' and data[20]==47:
+            bits=int.from_bytes(data[21:25],'little')
+            return 1+(bits&16383),1+((bits>>14)&16383)
+    return 0,0
+
+
+def sticker_png(media):
+    if media.mime=='image/png': return media.data
+    fmt='webp_pipe' if media.mime=='image/webp' else 'mjpeg'
+    ffmpeg=executable('ffmpeg')
+    if not ffmpeg:raise MediaError('sticker preview unavailable')
+    try:
+        # Fixed format, stdin/stdout only, no URLs, one small RGBA frame.
+        proc=subprocess.run([ffmpeg,'-nostdin','-v','error','-protocol_whitelist','pipe',
+             '-max_alloc','16777216','-threads','1','-f',fmt,'-i','pipe:0','-frames:v','1',
+             '-map_metadata','-1','-threads','1','-pix_fmt','rgba','-c:v','png','-f','image2pipe','pipe:1'],
+             input=media.data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=4,check=True)
+        b=proc.stdout
+        if len(b)>2<<20 or _sniff('image',b)!='image/png' or max(int.from_bytes(b[16:20],'big'),int.from_bytes(b[20:24],'big'))>512:
+            raise MediaError('sticker preview rejected')
+        return b
+    except (OSError,subprocess.SubprocessError,MediaError):
+        raise MediaError('sticker preview unavailable') from None
+
+
 def select(update, owner):
     """Return one attachment, or None, only for the paired private user and chat."""
     m = _dict(_dict(update).get("message"))
@@ -73,6 +119,16 @@ def select(update, owner):
         or chat.get("type") != "private" or chat.get("id") != cid
         or sender.get("id") != uid or sender.get("is_bot") is not False):
         return None
+    if m.get("sticker") is not None:
+        v=_dict(m["sticker"])
+        if v.get("is_animated") is True or v.get("is_video") is True:
+            # One Telegram-provided preview, never decode TGS/WebM here.
+            v=_dict(v.get("thumbnail"))
+            if not v: return None
+        w,h=v.get("width"),v.get("height")
+        if type(w) is not int or type(h) is not int or not 1<=w<=512 or not 1<=h<=512:
+            raise MediaError("sticker dimensions unsupported")
+        return _one("sticker",v,optional_mime=True)
     if m.get("voice") is not None:
         v = _dict(m["voice"])
         duration = v.get("duration")
@@ -117,7 +173,7 @@ def _safe_pixels(width,height):
     return 1<=width<=8192 and 1<=height<=8192 and width*height<=20_000_000
 
 
-def _jpeg_size(data):
+def _jpeg_size(data,max_dim=8192):
     # A bounded marker walk, stopping before compressed scan data.
     sof={0xC0,0xC1,0xC2,0xC3,0xC5,0xC6,0xC7,0xC9,0xCA,0xCB,0xCD,0xCE,0xCF}
     pos=2
@@ -133,12 +189,21 @@ def _jpeg_size(data):
             if size<8: return False
             h=int.from_bytes(data[pos+3:pos+5],"big")
             w=int.from_bytes(data[pos+5:pos+7],"big")
-            return _safe_pixels(w,h)
+            return _safe_pixels(w,h) and max(w,h)<=max_dim
         pos+=size
     return False
 
 
 def _sniff(kind, data):
+    if kind=='sticker':
+        w,h=_sticker_pixel_size(data)
+        if 1<=w<=512 and 1<=h<=512:
+            return 'image/webp'
+        if data.startswith(b'\x89PNG') and _sniff('image',data)=='image/png' and max(int.from_bytes(data[16:20],'big'),int.from_bytes(data[20:24],'big'))<=512:
+            return 'image/png'
+        if data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9') and _jpeg_size(data,max_dim=512):
+            return 'image/jpeg'
+        raise MediaError('sticker signature rejected')
     if kind == "image" and data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9") and _jpeg_size(data):
         return "image/jpeg"
     if kind == "image" and data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR") and data.endswith(b"IEND\xaeB\x60\x82") and len(data)>=45 and _safe_pixels(int.from_bytes(data[16:20],"big"),int.from_bytes(data[20:24],"big")):

@@ -19,6 +19,9 @@ def get_config(f):
         raise ValueError("invalid Site authentication")
     for key in ('enable_forwards','enable_groups'):
         if type(cfg.get(key,False)) is not bool:raise ValueError('privacy setting must be a boolean')
+    for key,options in (('group_permission',('command','resend_after_notice')),
+                        ('forward_permission',('author_code','owner_attests'))):
+        if cfg.get(key,options[0]) not in options:raise ValueError('unknown privacy mode')
     for key,env in (('asr_python','BRIDGE_ASR_PYTHON'),('asr_model','BRIDGE_ASR_MODEL')):
         value=cfg.get(key) or os.environ.get(env)
         if value is not None and (not isinstance(value,str) or not Path(value).is_absolute()):raise ValueError('speech tools need absolute local paths')

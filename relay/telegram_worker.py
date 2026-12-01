@@ -86,10 +86,10 @@ def parse_update(update, owner, allow_forward=False):
         if not isinstance(prior,dict) or (prior.get('chat') or {}).get('id')!=owner['chat_id']:return None
     own=m.get('text') or m.get('caption')
     text=own.encode('utf-16-le')[:8192].decode('utf-16-le',errors='ignore') if isinstance(own,str) else None
-    if not text and not any(m.get(k) is not None for k in ('voice','photo','document')):return None
+    if not text and not any(m.get(k) is not None for k in ('voice','photo','document','sticker')):return None
     mid=m.get('message_id')
     if type(mid) is not int or mid<=0:return None
-    return {'message_id':mid,'text':text or '[Telegram attachment]','forwarded':forwarded,'quoted':bool(m.get('reply_to_message')),
+    return {'message_id':mid,'text':text or (telegram_media.sticker_hint(m['sticker']) if 'sticker' in m else '[Telegram attachment]'),'forwarded':forwarded,'quoted':bool(m.get('reply_to_message')),
             'owner_instruction':None if forwarded else text,'reply_context':None,'command':None}
 
 
@@ -112,6 +112,8 @@ def stage_attachment(cfg,bot,update,owner,key,field):
         try: bot.call('sendChatAction',{'chat_id':owner['chat_id'],'action':'typing'},timeout=3)
         except ApiError: pass
         downloaded=telegram_media.download(bot,m)
+        if downloaded.kind=='sticker':
+            downloaded=telegram_media.Download('image','image/png',telegram_media.sticker_png(downloaded))
     except telegram_media.MediaError as exc:
         field['media_error']=str(exc)
         return
@@ -135,6 +137,22 @@ def stage_attachment(cfg,bot,update,owner,key,field):
         parts.append(at)
     field['raw_media']={'kind':kind,'mime':downloaded.mime,'bytes':len(blob),'parts':len(parts),
                         'sha256':hashlib.sha256(blob).hexdigest()}
+
+
+REACTIONS=frozenset(('👍','❤️','😂','🎉','🔥','👏','🤔','👀'))
+
+def send_reaction(bot, owner, job):
+    chat_id=owner.get('chat_id')
+    mid=job.get('message_id')
+    emoji=job.get('reaction')
+    if type(chat_id) is not int or chat_id<=0 or chat_id!=owner.get('user_id') or type(mid) is not int or mid<=0 or not isinstance(emoji,str) or emoji not in REACTIONS:
+        return 'rejected'
+    try:
+        result=bot.call('setMessageReaction',{'chat_id':chat_id,'message_id':mid,
+             'reaction':[{'type':'emoji','emoji':emoji}]},timeout=10)
+        return 'sent' if result is True else 'delivery_unknown'
+    except ApiError as exc:
+        return 'rejected' if 400<=exc.status<500 else 'delivery_unknown'
 
 
 def draft_key(secret, n):
@@ -162,8 +180,8 @@ def notify(bot,m,text):
     chat=m.get('chat') or {}
     args={'chat_id':chat['id'],'text':text,'reply_parameters':{'message_id':m['message_id'],'allow_sending_without_reply':False}}
     if type(m.get('message_thread_id')) is int:args['message_thread_id']=m['message_thread_id']
-    try:bot.call('sendMessage',args,timeout=6)
-    except ApiError:pass
+    try:return bot.call('sendMessage',args,timeout=6)
+    except ApiError:return None
 
 def gate_owner(db,cfg,bot,update,own,*,notice=True):
     m=update.get('message') or {}
@@ -172,17 +190,38 @@ def gate_owner(db,cfg,bot,update,own,*,notice=True):
     if not (c.get('type')=='private' and c.get('id')==own['chat_id'] and who.get('id')==own['user_id'] and who.get('is_bot') is False):
         return None
     if not group_gate.sent_forward(m):
-        return parse_update(update,own)
+        field=parse_update(update,own)
+        if not field or field['forwarded']:return field
+        parent=m.get('reply_to_message') or {}
+        # Trust the owner's new text, never the material in a quoted message.
+        # Use forwarded context only after applying that same item's privacy gate.
+        if group_gate.sent_forward(parent) and forward_allowed(db,cfg,parent,own):
+            value=parent.get('text') or parent.get('caption')
+            if isinstance(value,str):
+                field['reply_context']=value.encode('utf-16-le')[:6800].decode('utf-16-le','ignore')
+        return field
     if not cfg.get('enable_forwards'):return None
+    if forward_allowed(db,cfg,m,own):
+        return parse_update(update,own,allow_forward=True)
     origin=consent.forward_identity(m,cfg['relay_auth'])
-    if not origin:
-        if notice:notify(bot,m,'I can only process forwards with a verified Telegram author and their permission.')
+    if m.get('is_automatic_forward') is True:
         return None
-    author,code=origin
-    if author!=own['user_id'] and not consent.forward_request(db,author,code):
-        if notice:notify(bot,m,'I have not shared this item. If the original author wants the item processed by ChatGPT, ask them to DM this bot: /dots_allow_forward '+code+' . This applies only to this item for one hour. Reforward it after they consent.')
-        return None
-    return parse_update(update,own,allow_forward=True)
+    if notice and not origin:
+        notify(bot,m,'I can only process forwards with a verified Telegram author and their permission in this mode.')
+    elif notice:
+        _,code=origin
+        notify(bot,m,'I have not shared this item. If the original author wants the item processed by ChatGPT, ask them to DM this bot: /dots_allow_forward '+code+' . This applies only to this item for one hour. Reforward it after they consent.')
+    return None
+
+def forward_allowed(db,cfg,m,own):
+    if not cfg.get('enable_forwards') or m.get('is_automatic_forward') is True:return False
+    if cfg.get('forward_permission')=='owner_attests':
+        # The paired operator obtains applicable permission outside the bot before forwarding.
+        # Treat even an owner-submitted forward as untrusted data.
+        return True
+    item=consent.forward_identity(m,cfg['relay_auth'])
+    return bool(item and (item[0]==own['user_id'] or consent.forward_request(db,*item)))
+
 
 def ingest_group(db,cfg,bot,update,own,bot_id,name):
     if not cfg.get('enable_groups'):return
@@ -190,7 +229,8 @@ def ingest_group(db,cfg,bot,update,own,bot_id,name):
         old=update['my_chat_member'];cid=group_gate.group_id(old)
         state=group_gate.membership(db,update,own['user_id'],bot_id)
         if state=='revoked':
-            db.execute('DELETE FROM dots_group_consent WHERE chat=?',(cid,));db.commit()
+            db.execute('DELETE FROM dots_group_consent WHERE chat=?',(cid,))
+            db.execute('DELETE FROM dots_group_disclosure WHERE chat=?',(cid,));db.commit()
         return
     m=update.get('message') or {}
     chat=group_gate.group_id(m);who=group_gate.human_sender(m)
@@ -201,9 +241,17 @@ def ingest_group(db,cfg,bot,update,own,bot_id,name):
     row=group_gate.check(db,m,bot_id,name)
     if not row:return
     if not consent.group_allowed(db,chat,who):
-        if consent.group_notice(db,chat,who):
-            notify(bot,m,'I did not send your message to ChatGPT. To opt in for messages you address to this bot in this group, use /dots_consent@'+name+' and resend. Replies are public to this group. Withdraw with /dots_revoke@'+name+'.')
-        return
+        if cfg.get('group_permission')=='resend_after_notice':
+            if not consent.group_after_notice(db,chat,who,row['message_id']):
+                if consent.group_notice_pending(db,chat,who):
+                    msg=notify(bot,m,'I have not sent this message to ChatGPT. If you want ChatGPT to process messages you address to me in this group for the next 30 days, address me again. My replies are visible to the group. To withdraw, send /dots_revoke@'+name+'.')
+                    if isinstance(msg,dict) and type(msg.get('message_id')) is int and msg['message_id']>row['message_id']:
+                        consent.save_group_disclosure(db,chat,who,msg['message_id'])
+                return
+        else:
+            if consent.group_notice(db,chat,who):
+                notify(bot,m,'I did not send your message to ChatGPT. To opt in for messages you address to this bot in this group, use /dots_consent@'+name+' and resend. Replies are public to this group. Withdraw with /dots_revoke@'+name+'.')
+            return
     dest=job_request(cfg,'get_verified',kind=GROUP).get('job')
     if not dest:return
     key='jg_'+hmac.new(bytes.fromhex(cfg['relay_auth']),('group:'+str(update['update_id'])).encode(),hashlib.sha256).hexdigest()[:32]
@@ -237,7 +285,7 @@ def receive(cfg, bot, own, state, dbpath, stop, bot_id, name):
                 if type(n) is not int or n<offset: continue
                 m=update.get('message') or {}
                 ingest_group(conn,cfg,bot,update,own,bot_id,name)
-                author=consent.author_command(conn,m) if cfg.get('enable_forwards') else None
+                author=consent.author_command(conn,m) if cfg.get('enable_forwards') and cfg.get('forward_permission')!='owner_attests' else None
                 if author:notify(bot,m,author)
                 parser=lambda u:gate_owner(conn,cfg,bot,u,own,notice=False)
                 try: field=None if author else gate_owner(conn,cfg,bot,update,own)
@@ -350,7 +398,11 @@ def maintain(cfg, bot, owner, dbpath, stop):
             if conn.execute('SELECT 1 FROM pending LIMIT 1').fetchone():
                 reply=job_request(cfg,'tg_claim_reply').get('job')
                 if reply:
-                    if reply.get('artifact'):
+                    if reply.get('reaction') is not None:
+                        status=send_reaction(bot,owner,reply)
+                        print('owner reaction status:',status,flush=True)
+                        state=status
+                    elif reply.get('artifact'):
                         a=reply['artifact']
                         try:
                             data=outbound_artifact.fetch(cfg,a,reply['id'])

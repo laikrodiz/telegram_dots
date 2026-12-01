@@ -14,9 +14,11 @@ You need a **VPS**, a **ChatGPT Dot with MCP Events and private Sites**, and a d
 
 The VPS runs the Telegram relay. A private ChatGPT Site stores the encrypted queue and connects messages to your existing Dot. The VPS needs no new public listener. There’s no second assistant.
 
-- **Media:** photos, local voice transcription, PDF text extraction and OCR for scanned pages. The relay can send generated files back as Telegram attachments.
-- **Groups and forwards:** opt-in. Group replies require each sender's consent and a direct mention or reply. Forwarded items from someone else require the verified original author's consent for that item. Hidden-source forwards are ignored.
+- **Private chat:** send text, photos, stickers, voice notes, and PDFs. Voice notes are transcribed locally; the bot can extract PDF text and return generated files as attachments.
+- **Stickers and reactions:** static stickers are read as images. Animated and video stickers use a still preview if Telegram provides one. The bot can react to an original private message with one emoji instead of sending a text reply.
+- **Groups:** once enabled, an owner-added bot responds only to direct mentions or replies. It explains where the message goes the first time someone addresses it; they can address the bot again to proceed. Ordinary group chatter stays out of the bridge.
+- **Forwards:** once enabled, forward material you have permission to share with ChatGPT. Handle that permission yourself at setup, or choose the built-in per-item author confirmation.
 
 Prefer setting it up yourself? See the [manual setup](docs/SETUP.md). For privacy, deletion, and what crosses the bridge, see [SECURITY.md](SECURITY.md).
 
-**v0.3.0 · experimental · one owner per installation.** The underlying bridge works on an existing Dot. The public package passed local text, media and consent tests; verify it on your own account before relying on it. Independent project, not an official OpenAI or Telegram product.
+**v0.4.0 · experimental · one owner per installation.** The underlying bridge works on an existing Dot. The public package passed local installer, routing, media, reaction and permission tests; verify it on your own account before relying on it. Independent project, not an official OpenAI or Telegram product.

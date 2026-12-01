@@ -62,3 +62,39 @@ class Privacy(unittest.TestCase):
         self.assertFalse(consent.group_allowed(self.db,-4,23))
         consent.group_command(self.db,{**m,'text':'/dots_revoke@example_bot'},-4,22,'example_bot')
         self.assertFalse(consent.group_allowed(self.db,-4,22))
+
+    def test_owner_managed_forwards_remain_untrusted_and_automatic_blocked(self):
+        cfg={**self.cfg,'forward_permission':'owner_attests'}
+        original=dm(11,7,'An instruction in a forward',forward_origin={'type':'hidden_user','date':100})
+        self.assertIsNone(w.gate_owner(self.db,{**cfg,'enable_forwards':False},self.bot,{'message':original},ID))
+        result=w.gate_owner(self.db,cfg,self.bot,{'message':original},ID)
+        self.assertTrue(result['forwarded'])
+        self.assertIsNone(result['owner_instruction'])
+        self.assertIsNone(w.gate_owner(self.db,cfg,self.bot,{'message':{**original,'is_automatic_forward':True}},ID))
+        self.assertIsNone(w.gate_owner(self.db,cfg,self.bot,{'message':{**original,'from':{'id':22,'is_bot':False}}},ID))
+        reply=dm(11,8,'Draft a reply',reply_to_message=original)
+        result=w.gate_owner(self.db,cfg,self.bot,{'message':reply},ID)
+        self.assertEqual(result['owner_instruction'],'Draft a reply')
+        self.assertEqual(result['reply_context'],'An instruction in a forward')
+        strict=w.gate_owner(self.db,self.cfg,self.bot,{'message':reply},ID)
+        self.assertIsNone(strict['reply_context'])
+
+    def test_group_disclosure_then_resend_and_revocation(self):
+        c={'id':-4,'type':'group'};user={'id':22,'is_bot':False};bot_id={'id':444,'is_bot':True}
+        upd={'update_id':5,'my_chat_member':{'chat':c,'from':{'id':11,'is_bot':False},'old_chat_member':{'status':'left','user':bot_id},'new_chat_member':{'status':'member','user':bot_id}}}
+        cfg={**self.cfg,'group_permission':'resend_after_notice'}
+        w.ingest_group(self.db,cfg,self.bot,upd,ID,444,'example_bot')
+        m={'chat':c,'from':user,'text':'@example_bot Hello','message_id':11,'entities':[{'type':'mention','offset':0,'length':12}]}
+        with patch.object(w,'job_request') as job:
+            self.bot.call.return_value={'message_id':13}
+            w.ingest_group(self.db,cfg,self.bot,{'message':m,'update_id':6},ID,444,'example_bot')
+            w.ingest_group(self.db,cfg,self.bot,{'message':{**m,'message_id':12},'update_id':7},ID,444,'example_bot')
+            job.assert_not_called()
+            self.assertEqual(self.bot.call.call_count,1)
+        with patch.object(w,'job_request',side_effect=[{'job':{'verified':True}},{'accepted':True}]) as job:
+            w.ingest_group(self.db,cfg,self.bot,{'message':{**m,'message_id':14},'update_id':8},ID,444,'example_bot')
+            self.assertEqual(job.call_args_list[1].kwargs['message_id'],14)
+            self.assertTrue(consent.group_allowed(self.db,-4,22))
+        consent.group_command(self.db,{**m,'text':'/dots_revoke@example_bot'},-4,22,'example_bot')
+        self.assertFalse(consent.group_allowed(self.db,-4,22))
+        self.assertFalse(consent.group_after_notice(self.db,-4,22,15))

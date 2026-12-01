@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 (experimental)
+
+Add single-emoji private replies, static sticker previews, and thumbnail-only previews for animated and video stickers. Allow a directed group message after disclosure without a separate command, and offer owner-managed forwarding permission alongside verified per-item author codes. Optional sharing stays off for fresh installs; existing configurations keep their settings.
+
 ## 0.3.0 (experimental)
 
 Local voice transcription, PDF text/OCR, opt-in group replies with per-sender consent, and item-scoped forwarding with verified authorship.

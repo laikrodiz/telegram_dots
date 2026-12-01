@@ -10,6 +10,23 @@ def install(db):
     db.execute('CREATE TABLE IF NOT EXISTS dots_forward_consent(code TEXT PRIMARY KEY, author INTEGER, expires INTEGER, allowed INTEGER NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS dots_consent_notice(chat INTEGER,user INTEGER,at INTEGER,PRIMARY KEY(chat,user))')
 
+    db.execute('CREATE TABLE IF NOT EXISTS dots_group_disclosure(chat INTEGER,user INTEGER,notice INTEGER,expires INTEGER,PRIMARY KEY(chat,user))')
+
+def save_group_disclosure(db,chat,who,notice,now=None):
+    t=int(time.time()) if now is None else now
+    db.execute('INSERT OR REPLACE INTO dots_group_disclosure VALUES(?,?,?,?)',(chat,who,notice,t+86400));db.commit()
+
+def group_notice_pending(db,chat,who,now=None):
+    t=int(time.time()) if now is None else now
+    return not db.execute('SELECT 1 FROM dots_group_disclosure WHERE chat=? AND user=? AND expires>?',(chat,who,t)).fetchone()
+
+def group_after_notice(db,chat,who,message,now=None):
+    t=int(time.time()) if now is None else now
+    if db.execute('DELETE FROM dots_group_disclosure WHERE chat=? AND user=? AND notice<? AND expires>?',(chat,who,message,t)).rowcount!=1:
+        return False
+    db.execute('INSERT OR REPLACE INTO dots_group_consent VALUES(?,?,?)',(chat,who,t+30*86400));db.commit()
+    return True
+
 def group_allowed(db,chat,who,now=None):
     now=int(time.time()) if now is None else now
     return bool(db.execute('SELECT 1 FROM dots_group_consent WHERE chat=? AND user=? AND expires>?',(chat,who,now)).fetchone())
@@ -18,7 +35,8 @@ def group_command(db,m,chat,who,botname,now=None):
     text=(m.get('text') or '').strip().lower()
     if text not in (f'/dots_consent@{botname}',f'/dots_revoke@{botname}'):return None
     if text.startswith('/dots_revoke'):
-        db.execute('DELETE FROM dots_group_consent WHERE chat=? AND user=?',(chat,who));db.commit()
+        db.execute('DELETE FROM dots_group_consent WHERE chat=? AND user=?',(chat,who))
+        db.execute('DELETE FROM dots_group_disclosure WHERE chat=? AND user=?',(chat,who));db.commit()
         return 'Consent withdrawn. Future group messages will not go to ChatGPT.'
     t=int(time.time()) if now is None else now
     db.execute('INSERT OR REPLACE INTO dots_group_consent VALUES(?,?,?)',(chat,who,t+30*86400));db.commit()
@@ -35,7 +53,7 @@ def forward_identity(m,secret):
     who=sender.get('id');when=src.get('date')
     if src.get('type')!='user' or type(who)is not int or who<=0 or type(when)is not int or sender.get('is_bot') is not False:return None
     files=[]
-    for name in ('photo','voice','document'):
+    for name in ('photo','voice','document','sticker'):
         x=m.get(name)
         if isinstance(x,list): files+=[i.get('file_unique_id') for i in x if isinstance(i,dict)]
         elif isinstance(x,dict): files.append(x.get('file_unique_id'))

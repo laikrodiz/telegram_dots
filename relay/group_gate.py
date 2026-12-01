@@ -21,7 +21,8 @@ def human_sender(m):
     return sid if type(sid)is int and sid>0 and person.get('is_bot') is False and not m.get('sender_chat') else None
 
 def sent_forward(m):
-    return any(k in m for k in ('forward_origin','forward_from','forward_from_chat','forward_sender_name','is_automatic_forward'))
+    return any(k in m for k in ('forward_origin','forward_from','forward_from_chat','forward_sender_name',
+                                    'forward_date','is_automatic_forward','forward_signature','forward_from_message_id'))
 
 def is_active(db,cid):
     row=db.execute('SELECT allowed FROM dots_owner_groups WHERE chat=?',(cid,)).fetchone()

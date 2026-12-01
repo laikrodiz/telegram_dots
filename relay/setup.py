@@ -30,10 +30,14 @@ def configure():
     if not re.fullmatch(r'[A-Za-z0-9_]{5,32}',username):raise ValueError('invalid bot username')
     bot=Bot(token)
     bot.verify(username)
-    group=input('Enable group replies with per-sender consent? [y/N]: ').strip().lower()=='y'
-    forward=input('Enable verified forwards with original-author consent? [y/N]: ').strip().lower()=='y'
+    group=input('Enable replies to directed messages in groups you add the bot to? [y/N]: ').strip().lower()=='y'
+    forward=input('Enable forwards in your private bot chat? [y/N]: ').strip().lower()=='y'
+    forward_permission='author_code'
+    if forward and input('Handle sharing permission yourself? Only forward material you may share with ChatGPT. Type I AGREE for this mode, or press Enter for author codes: ').strip()=='I AGREE':
+        forward_permission='owner_attests'
     cfg=get_config(io.StringIO(json.dumps({
         'enable_groups':group,'enable_forwards':forward,
+        'group_permission':'resend_after_notice','forward_permission':forward_permission,
         'site_host':input('Private Sites hostname (no https:// or path): ').strip(),
         'callback_host':input('Verified OpenAI webhook hostname: ').strip(),
         'site_auth':getpass('Private Sites service bearer: ').strip(),

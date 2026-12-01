@@ -24,7 +24,7 @@ def main():
          report('docker_available',ok=bool(shutil.which('docker')),optional=True),
          report('pdf_text',ok=bool(executable('pdftotext'))),
          report('pdf_ocr',ok=bool(executable('pdftoppm') and executable('tesseract'))),
-         report('voice_converter',ok=bool(executable('ffmpeg')))]
+         report('voice_and_sticker_converter',ok=bool(executable('ffmpeg')))]
     names=('relay-private.json','owner-private.json','bot-private.txt')
     good=all(is_private(directory/x) for x in names)
     out.append(report('private_pairing_files',ok=good))

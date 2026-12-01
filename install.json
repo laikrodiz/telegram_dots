@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "name": "Telegram Dots",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "defaultArchitecture": "owner-only ChatGPT Sites + dedicated VPS relay",
   "requirements": [
     "Existing Dot with MCP Events",
@@ -64,7 +64,9 @@
     "Owner-only Site access",
     "Subscription callback verified",
     "One real Telegram reply from the same existing Dot",
-    "No duplicate after restart"
+    "No duplicate after restart",
+    "An original Telegram message receives one emoji reaction without text",
+    "A private sticker preview reaches the intended Dot"
   ],
   "never": [
     "Expose secrets, chat data or private deployment information",
@@ -78,7 +80,9 @@
     "photo": true,
     "voiceTranscription": "local verified model required",
     "pdfExtraction": "Poppler; Tesseract for scanned pages",
-    "groups": "disabled by default; per-sender consent and separate group-only Dot",
-    "forwards": "disabled by default; verified original author and per-item consent"
+    "groups": "off by default; reply after disclosure or a consent command, plus a separate group-only Dot",
+    "forwards": "off by default; owner obtains permission or uses a verified author code",
+    "stickers": "static PNG preview; animated/video thumbnail or emoji fallback",
+    "reactions": "single emoji option on an original private message"
   }
 }

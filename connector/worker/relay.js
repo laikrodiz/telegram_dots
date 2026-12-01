@@ -154,6 +154,7 @@ async function readBundle(env,id,row,v,ids) {
   }));
   return {bundle:[{message_key:id,...messageView(v,row)},...members.filter(Boolean)],bundle_incomplete:members.includes(null)};
 }
+const ownerReactions=new Set(['👍','❤️','😂','🎉','🔥','👏','🤔','👀']);
 export async function tgTool(env,request,params,ok,err) {
   if(!ready(env)||!mcpPrincipal(request)) return err(-32603,'Unavailable');
   const args=params?.arguments??{}, id=args.message_key;
@@ -182,7 +183,9 @@ export async function tgTool(env,request,params,ok,err) {
     return contentResult(ok,packedMedia(d));
   }
   if(params.name==='dots_telegram_reply'){
-    if(!textOk(args.text,3600)) return err(-32602,'Invalid reply');
+    const reacting=args.reaction!==undefined;
+    if(reacting ? (!ownerReactions.has(args.reaction)||args.text!==undefined||args.artifact_id!==undefined) :
+       !textOk(args.text,3600)) return err(-32602,'Invalid reply');
     if(row.state!=='received')return out({status:'already_handled'});
     const v=await open(env,id,row.content);
     let explicitOwner=typeof v.owner_instruction==='string'&&!v.forwarded;
@@ -201,7 +204,7 @@ export async function tgTool(env,request,params,ok,err) {
       if(!artifact||artifact.anchor!==id)return out({status:'artifact_unavailable'});
     }
     const changed=await env.DB.prepare("UPDATE dots_telegram_queue SET response=?,state='reply_ready' WHERE id=? AND state='received' AND expires_ms>? AND content=?")
-      .bind(await seal(env,id,{text:args.text,artifact}),id,Date.now(),row.content).run();
+      .bind(await seal(env,id,{text:args.text??null,artifact,reaction:args.reaction??null}),id,Date.now(),row.content).run();
     return out({status:changed.meta.changes===1?'queued':v.draft?'bundle_changed':'already_handled'});
   }
   return err(-32602,'Unknown tool');
@@ -278,7 +281,7 @@ async function tgRelay(env,p) {
     const changed=await env.DB.prepare("UPDATE dots_telegram_queue SET state='sending' WHERE id=? AND state='reply_ready'").bind(row.id).run();
     if(changed.meta.changes!==1)return reply({job:null});
     const v=await open(env,row.id,row.content), answer=await open(env,row.id,row.response);
-    return reply({job:{id:row.id,message_id:v.message_id,text:answer.text,artifact:answer.artifact??null}});
+    return reply({job:{id:row.id,message_id:v.message_id,text:answer.text,artifact:answer.artifact??null,reaction:answer.reaction??null}});
   }
   if(p.op==='tg_finish_reply' && msgId.test(id??'') && ['sent','delivery_unknown','rejected'].includes(p.state)){
     const row=await env.DB.prepare("SELECT content,response FROM dots_telegram_queue WHERE id=? AND state='sending'").bind(id).first();
