@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 (experimental)
+
+Carry verified Telegram routing metadata through the group reply pipeline, including replies with no mention in the text. Verify the paired owner without exposing IDs. Group messages cannot authorize settings changes, access to private data, or computer work.
+
 ## 0.4.0 (experimental)
 
 Add single-emoji private replies, static sticker previews, and thumbnail-only previews for animated and video stickers. Allow a directed group message after disclosure without a separate command, and offer owner-managed forwarding permission alongside verified per-item author codes. Optional sharing stays off for fresh installs; existing configurations keep their settings.

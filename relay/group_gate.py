@@ -71,10 +71,11 @@ def token(text, ent):
         return b[o*2:(o+n)*2].decode('utf-16-le').lower()
     except UnicodeError:return None
 
-def check(db,m,bot_id,name,now=None):
+def check(db,m,bot_id,name,now=None,*,owner_id=None):
     """Return sanitized group-local input, or None without a model call."""
     cid=group_id(m)
-    if cid is None or not is_active(db,cid) or human_sender(m) is None or sent_forward(m) or m.get('quote') or m.get('external_reply'):return None
+    sender=human_sender(m)
+    if cid is None or not is_active(db,cid) or sender is None or sent_forward(m) or m.get('quote') or m.get('external_reply'):return None
     mid=m.get('message_id'); text=m.get('text')
     if type(mid)is not int or mid<=0 or not isinstance(text,str) or not text.strip():return None
     try:
@@ -91,15 +92,16 @@ def check(db,m,bot_id,name,now=None):
         if e.get('type')=='bot_command' and e.get('offset')==0 and t=='/dots@'+name:by_command=True
     replied=m.get('reply_to_message') or {}
     person=replied.get('from') or {}
-    from_jane=(person.get('id')==bot_id and person.get('is_bot')is True and not replied.get('sender_chat'))
-    if not (by_command or by_mention or from_jane):return None
+    from_bot=(person.get('id')==bot_id and person.get('is_bot')is True and group_id(replied)==cid and not replied.get('sender_chat'))
+    if not (by_command or by_mention or from_bot):return None
     if text.strip().lower() in {'/dots_consent@'+name,'/dots_revoke@'+name}:return None
     thread=m.get('message_thread_id')
     if type(thread)is not int or thread<=0:thread=None
     t=int(time.time()) if now is None else now
     prev=db.execute('SELECT last FROM dots_group_rate WHERE chat=?',(cid,)).fetchone()
     if prev and t-prev[0]<RATE:return None
-    return {'chat_id':cid,'message_id':mid,'thread_id':thread,'text':text.strip()}
+    addressed_via='direct_reply' if from_bot else 'explicit_mention' if by_mention else 'addressed_command'
+    return {'chat_id':cid,'message_id':mid,'thread_id':thread,'text':text.strip(),'addressed_via':addressed_via,'verified_owner':type(owner_id) is int and sender==owner_id}
 
 def admit(db,cid,t=None):
     now=int(time.time()) if t is None else t

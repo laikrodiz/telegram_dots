@@ -238,7 +238,7 @@ def ingest_group(db,cfg,bot,update,own,bot_id,name):
     note=consent.group_command(db,m,chat,who,name)
     if note:
         notify(bot,m,note);return
-    row=group_gate.check(db,m,bot_id,name)
+    row=group_gate.check(db,m,bot_id,name,owner_id=own['user_id'])
     if not row:return
     if not consent.group_allowed(db,chat,who):
         if cfg.get('group_permission')=='resend_after_notice':

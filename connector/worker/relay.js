@@ -396,6 +396,7 @@ const groupKey=/^jg_[0-9a-f]{32}$/;
 async function sweepGroups(env){
   return env.DB.prepare('DELETE FROM dots_telegram_group_queue WHERE expires_ms<?').bind(Date.now()).run();
 }
+const groupAddressedVia=new Set(['direct_reply','explicit_mention','addressed_command']);
 export async function groupTool(env,req,params,ok,err){
   if(!ready(env)||!mcpPrincipal(req))return err(-32603,'Unavailable');
   const a=params.arguments??{},id=a.group_message_key;
@@ -407,10 +408,13 @@ export async function groupTool(env,req,params,ok,err){
   if(params.name==='dots_telegram_group_read'){
     if(row.state!=='received')return out({status:row.state});
     const v=await open(env,id,row.content);
-    return out({status:'received',text:v.text});
+    return out({status:'received',text:v.text,addressed_via:groupAddressedVia.has(v.addressed_via)?v.addressed_via:null,verified_owner:v.verified_owner===true});
   }
   if(params.name==='dots_telegram_group_reply'){
     if(!textOk(a.text,1200))return err(-32602,'Invalid group reply');
+    if(row.state!=='received')return out({status:'already_handled'});
+    const v=await open(env,id,row.content);
+    if(!groupAddressedVia.has(v.addressed_via))return out({status:'addressing_unverified'});
     const changed=await env.DB.prepare("UPDATE dots_telegram_group_queue SET state='reply_ready',response=? WHERE id=? AND state='received' AND expires_ms>?")
       .bind(await seal(env,id,{text:a.text}),id,Date.now()).run();
     return out({status:changed.meta.changes===1?'queued':'already_handled'});
@@ -423,8 +427,10 @@ async function groupRelay(env,p){
   if(p.op==='tg_group_enqueue'){
     if(!groupKey.test(id??'')||!Number.isSafeInteger(p.chat_id)||p.chat_id>=0||
        !Number.isSafeInteger(p.message_id)||p.message_id<=0||!Number.isSafeInteger(p.actor_id)||p.actor_id<=0||!textOk(p.text,1600)||
-       (p.thread_id!==null&&(!Number.isSafeInteger(p.thread_id)||p.thread_id<=0)))return reply({error:'invalid_group_message'},400);
-    const c=await seal(env,id,{chat_id:p.chat_id,message_id:p.message_id,actor_id:p.actor_id,thread_id:p.thread_id,text:p.text});
+       (p.thread_id!==null&&(!Number.isSafeInteger(p.thread_id)||p.thread_id<=0))||
+       (p.addressed_via!==undefined&&!groupAddressedVia.has(p.addressed_via))||
+       (p.verified_owner!==undefined&&(typeof p.verified_owner!=='boolean'||(p.verified_owner&&!groupAddressedVia.has(p.addressed_via)))))return reply({error:'invalid_group_message'},400);
+    const c=await seal(env,id,{chat_id:p.chat_id,message_id:p.message_id,actor_id:p.actor_id,thread_id:p.thread_id,text:p.text,addressed_via:p.addressed_via??null,verified_owner:p.verified_owner===true});
     await env.DB.prepare('INSERT INTO dots_telegram_group_queue(id,content,expires_ms) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING')
       .bind(id,c,now+15*60_000).run();
     return reply({accepted:true});

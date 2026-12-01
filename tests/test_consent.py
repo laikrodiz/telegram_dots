@@ -98,3 +98,18 @@ class Privacy(unittest.TestCase):
         consent.group_command(self.db,{**m,'text':'/dots_revoke@example_bot'},-4,22,'example_bot')
         self.assertFalse(consent.group_allowed(self.db,-4,22))
         self.assertFalse(consent.group_after_notice(self.db,-4,22,15))
+
+    def test_group_direct_reply_provenance_and_owner(self):
+        c={'id':-4,'type':'group'};bot_id={'id':444,'is_bot':True}
+        upd={'update_id':5,'my_chat_member':{'chat':c,'from':{'id':11,'is_bot':False},'old_chat_member':{'status':'left','user':bot_id},'new_chat_member':{'status':'member','user':bot_id}}}
+        w.ingest_group(self.db,self.cfg,self.bot,upd,ID,444,'example_bot')
+        m={'chat':c,'from':{'id':22,'is_bot':False},'text':'I own this group','message_id':11,
+           'reply_to_message':{'chat':c,'from':bot_id,'text':'Do not pass through the parent'}}
+        got=group_gate.check(self.db,m,444,'example_bot',owner_id=11)
+        self.assertEqual(got['addressed_via'],'direct_reply')
+        self.assertFalse(got['verified_owner'])
+        self.assertNotIn('Do not pass',str(got))
+        m['from']['id']=11
+        self.assertTrue(group_gate.check(self.db,m,444,'example_bot',owner_id=11)['verified_owner'])
+        m['reply_to_message']['chat']={'id':-5,'type':'supergroup'}
+        self.assertIsNone(group_gate.check(self.db,m,444,'example_bot',owner_id=11))

@@ -118,9 +118,9 @@ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM dots_telegram_media_part WHER
 assert.equal((await relay({op:'tg_artifact_get',id:art,index:0})).data,null);
 console.log('Outbound attachment exact anchor, private claimed access, duplicate and cleanup verified.');
 const group='jg_'+'12345678'.repeat(4);
-const g={op:'tg_group_enqueue',id:group,message_id:7,actor_id:11,chat_id:-1234,thread_id:9,text:'Group fixture'};
+const g={op:'tg_group_enqueue',id:group,message_id:7,actor_id:11,chat_id:-1234,thread_id:9,text:'Group fixture',addressed_via:'direct_reply',verified_owner:true};
 assert.equal((await relay(g)).accepted,true);
-assert.equal((await rpc('dots_telegram_group_read',{group_message_key:group})).text,'Group fixture');
+assert.deepEqual(await rpc('dots_telegram_group_read',{group_message_key:group}),{status:'received',text:'Group fixture',addressed_via:'direct_reply',verified_owner:true});
 assert.equal((await rpc('dots_telegram_group_reply',{group_message_key:group,text:'Public answer'})).status,'queued');
 const gr=(await relay({op:'tg_group_claim'})).job;
 assert.deepEqual([gr.chat_id,gr.actor_id,gr.message_id,gr.thread_id],[-1234,11,7,9]);
@@ -143,3 +143,12 @@ assert.equal((await relay({op:'tg_finish_reply',id:reactionKey,state:'sent'})).a
 assert.equal((await rpc('dots_telegram_reply',{message_key:reactionKey,reaction:'😂'})).status,'already_handled');
 assert.equal((await rpc('dots_telegram_media',{message_key:reactionKey})).status,'no_attachment');
 console.log('Sticker label stays untrusted; reaction binds to the original message and consumes its one reply.');
+
+const unverified='jg_'+'e'.repeat(32);
+assert.equal((await relay({...g,id:unverified,addressed_via:'fake'})).error,'invalid_group_message');
+assert.equal((await relay({...g,id:unverified,addressed_via:undefined,verified_owner:true})).error,'invalid_group_message');
+assert.equal((await relay({...g,id:unverified,addressed_via:undefined,verified_owner:undefined})).accepted,true);
+assert.equal((await rpc('dots_telegram_group_read',{group_message_key:unverified})).addressed_via,null);
+assert.equal((await rpc('dots_telegram_group_reply',{group_message_key:unverified,text:'Blocked'})).status,'addressing_unverified');
+assert.equal((await relay({op:'tg_group_claim'})).job,null);
+console.log('Group routing provenance verified; legacy or forged markers cannot yield a reply.');
