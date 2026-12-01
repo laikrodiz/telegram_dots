@@ -16,9 +16,10 @@ The VPS runs the Telegram relay. A private ChatGPT Site stores the encrypted que
 
 - **Private chat:** send text, photos, stickers, voice notes, and PDFs. Voice notes are transcribed locally; the bot can extract PDF text and return generated files as attachments.
 - **Stickers and reactions:** static stickers are read as images. Animated and video stickers use a still preview if Telegram provides one. The bot can react to an original private message with one emoji instead of sending a text reply.
+- **Proactive updates:** opt in with `/updates on` to get short, worthwhile scheduled or triggered job updates in the paired private bot chat. Keep ordinary replies where the conversation started. See the [automation setup](docs/SETUP.md#proactive-updates).
 - **Groups:** once enabled, an owner-added bot responds only to direct mentions or replies. It explains where the message goes the first time someone addresses it; they can address the bot again to proceed. A direct reply needs no mention. Ordinary group chatter stays out of the bridge; settings and machine work stay in the verified private chat.
 - **Forwards:** once enabled, forward material you have permission to share with ChatGPT. Handle that permission yourself at setup, or choose the built-in per-item author confirmation.
 
 Prefer setting it up yourself? See the [manual setup](docs/SETUP.md). For privacy, deletion, and what crosses the bridge, see [SECURITY.md](SECURITY.md).
 
-**v0.4.1 · experimental · one owner per installation.** The underlying bridge works on an existing Dot. The public package passed local installer, routing, media, reaction and permission tests; verify it on your own account before relying on it. Independent project, not an official OpenAI or Telegram product.
+**v0.5.0 · experimental · one owner per installation.** The underlying bridge works on an existing Dot. The public package passed local installer, routing, media, reaction and permission tests; verify it on your own account before relying on it. Independent project, not an official OpenAI or Telegram product.

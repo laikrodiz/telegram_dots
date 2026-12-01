@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "name": "Telegram Dots",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "defaultArchitecture": "owner-only ChatGPT Sites + dedicated VPS relay",
   "requirements": [
     "Existing Dot with MCP Events",
@@ -68,7 +68,8 @@
     "An original Telegram message receives one emoji reaction without text",
     "A private sticker preview reaches the intended Dot",
     "A direct reply with no mention is recognized in an enabled group after disclosure",
-    "An unrelated group message does not reach the Dot"
+    "An unrelated group message does not reach the Dot",
+    "One opted-in proactive notice reaches only the paired private Telegram chat and is not duplicated on replay"
   ],
   "never": [
     "Expose secrets, chat data or private deployment information",
@@ -85,6 +86,7 @@
     "groups": "off by default; reply after disclosure or a consent command, plus a separate group-only Dot",
     "forwards": "off by default; owner obtains permission or uses a verified author code",
     "stickers": "static PNG preview; animated/video thumbnail or emoji fallback",
-    "reactions": "single emoji option on an original private message"
+    "reactions": "single emoji option on an original private message",
+    "proactiveNotices": "off by default; owner-only opt-in for short scheduled or triggered job summaries"
   }
 }

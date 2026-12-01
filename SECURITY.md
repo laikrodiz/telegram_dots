@@ -11,3 +11,5 @@ The Site encrypts transient content with a separate key. Message records expire 
 Voice and PDF processing uses local dependencies, no external inference API. A pinned public model is downloaded and verified during setup, before processing user audio. Never add private files or credentials to a release.
 
 Report a security issue privately to the repository maintainer through GitHub’s private vulnerability reporting if enabled. Keep credentials, chat IDs, and real messages out of issues and repro cases. Before any hosted or multi-user deployment, obtain applicable platform and privacy review.
+
+Proactive summaries default off. Only an exact direct command from the paired private chat can change consent. Limit notices to short, appropriate summaries; never mirror source bodies, sensitive records, attachments, or private links. The queue is encrypted, limited to six notices per hour, and removes content on delivery, cancellation or expiry. It retains opaque event receipts for 30 days to suppress retries. A send already in flight cannot be recalled.

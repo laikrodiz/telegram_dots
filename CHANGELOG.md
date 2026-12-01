@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 (experimental)
+
+Add opt-in proactive private Telegram summaries for scheduled or triggered Dot jobs, without duplicating ordinary conversations. The encrypted queue uses an event digest to suppress replays, checks revocation before delivery, and never retries ambiguous Telegram sends. Includes an additive Site database migration and an updated relay.
+
 ## 0.4.1 (experimental)
 
 Carry verified Telegram routing metadata through the group reply pipeline, including replies with no mention in the text. Verify the paired owner without exposing IDs. Group messages cannot authorize settings changes, access to private data, or computer work.

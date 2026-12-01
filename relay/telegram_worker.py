@@ -370,6 +370,24 @@ def callback_delivery(cfg,dbpath,stop):
     finally:conn.close()
 
 
+def deliver_notice(cfg, bot, owner):
+    notice=job_request(cfg,'tg_alert_claim').get('job')
+    if not notice:
+        return
+    nid=notice.get('id')
+    if not isinstance(nid,str) or not re.fullmatch(r'jn_[a-f0-9]{48}',nid):
+        return
+    state='cancelled'
+    if job_request(cfg,'tg_alert_validate',id=nid).get('allowed') is True:
+        try:
+            bot.call('sendMessage',{'chat_id':owner['chat_id'],'text':notice['text'],
+                'link_preview_options':{'is_disabled':True}},timeout=10)
+            state='sent'
+        except ApiError as e:
+            state='rejected' if 400<=e.status<500 else 'delivery_unknown'
+    job_request(cfg,'tg_alert_finish',id=nid,state=state)
+
+
 def maintain(cfg, bot, owner, dbpath, stop):
     conn=sqlite3.connect(dbpath,timeout=10)
     conn.execute('CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, t INTEGER NOT NULL)')
@@ -378,6 +396,7 @@ def maintain(cfg, bot, owner, dbpath, stop):
     conn.commit()
     group_poll=0.0
     typing_last=-10.0
+    notice_last=-10.0
     while not stop.is_set():
         try:
             job=job_request(cfg,'claim',kind=LIVE).get('job')
@@ -442,6 +461,9 @@ def maintain(cfg, bot, owner, dbpath, stop):
                             bot.call('sendMessage',args,timeout=10);status='sent'
                         except ApiError as e:status='rejected' if 400<=e.status<500 else 'delivery_unknown'
                     job_request(cfg,'tg_group_finish',id=group['id'],state=status)
+            if time.monotonic()-notice_last>=8:
+                notice_last=time.monotonic()
+                deliver_notice(cfg,bot,owner)
             stop.wait(.65 if job else 1.15)
         except Exception as e:
             print('relay retry:',type(e).__name__,flush=True);stop.wait(3)

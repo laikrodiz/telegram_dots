@@ -10,3 +10,5 @@ Use `install.json` for the order and `docs/SETUP.md` for exact steps. The defaul
 6. Produce a concise status report: installed or blocked, what was verified, and the precise one step the owner needs if blocked. No external publication, data-sharing change, or avatar change without separate authorization.
 
 If pairing or permissions fail, stop the candidate and leave a working installation alone. Never weaken private Site access or callback verification to force an install.
+
+For proactive summaries, configure the private DM wake to handle exact `/updates on` and `/updates off`; read the documentation before wiring authorized scheduled or triggered jobs. Keep the feature off unless the paired owner opts in. Do not grant the group-only Dot these tools.

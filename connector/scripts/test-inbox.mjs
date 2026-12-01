@@ -6,6 +6,7 @@ import app from '../worker/index.js';
 const db=new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('../drizzle/0000_bridge.sql',import.meta.url),'utf8'));
 db.exec(readFileSync(new URL('../drizzle/0001_groups.sql',import.meta.url),'utf8'));
+db.exec(readFileSync(new URL('../drizzle/0002_proactive_notices.sql',import.meta.url),'utf8'));
 function fake(db){
  function prepare(sql){return {bind(...args){const s=db.prepare(sql);return {first:async()=>s.get(...args)??null,run:async()=>({meta:{changes:Number(s.run(...args).changes)}}),all:async()=>({results:s.all(...args)})};},all:async()=>({results:db.prepare(sql).all()})};}
  return {prepare,batch:async stmts=>Promise.all(stmts.map(s=>s.run()))};
@@ -24,7 +25,7 @@ assert.equal(denied.status,403);
 const announce=await (await http('/mcp',{jsonrpc:'2.0',id:1,method:'events/list'},{'oai-authenticated-user-id':'synthetic-owner'})).json();
 assert.equal(announce.result.events[0].name,'dots.telegram.message');
 const advertised=await (await http('/mcp',{jsonrpc:'2.0',id:1,method:'tools/list'},{'oai-authenticated-user-id':'synthetic-owner'})).json();
-assert.deepEqual(advertised.result.tools.map(x=>x.name),['dots_telegram_read','dots_telegram_reply','dots_telegram_media','dots_telegram_group_read','dots_telegram_group_reply']);
+assert.deepEqual(advertised.result.tools.map(x=>x.name),['dots_telegram_read','dots_telegram_reply','dots_telegram_media','dots_telegram_group_read','dots_telegram_group_reply','dots_telegram_notice_status','dots_telegram_notice_control','dots_telegram_notice_stage','dots_telegram_notice_receipt']);
 assert.equal((await http('/api/relay',{op:'get_verified',auth:'0'.repeat(64)})).status,403);
 const companion='jt_'+'a'.repeat(32), anchor='jt_'+'b'.repeat(32);
 const part={op:'tg_enqueue',id:companion,message_id:12,text:'Forwarded product photo',forwarded:true,quoted:false,bundle_companion:true};
@@ -152,3 +153,54 @@ assert.equal((await rpc('dots_telegram_group_read',{group_message_key:unverified
 assert.equal((await rpc('dots_telegram_group_reply',{group_message_key:unverified,text:'Blocked'})).status,'addressing_unverified');
 assert.equal((await relay({op:'tg_group_claim'})).job,null);
 console.log('Group routing provenance verified; legacy or forged markers cannot yield a reply.');
+
+{
+const prefix="dots";
+const ns=prefix+'_telegram_notice_';
+const typed={op:'tg_enqueue',forwarded:false,quoted:false};
+const notice={event_key:'a'.repeat(64),kind:'test',summary:'Synthetic proactive test'};
+assert.deepEqual(await rpc(ns+'status'),{enabled:false});
+assert.equal((await rpc(ns+'stage',notice)).status,'opted_out');
+const ctl=async(m,d,fields={})=>{
+ const k='jt_'+m.repeat(31)+'9';
+ const text=fields.text??'/updates on';
+ assert.equal((await relay({...typed,id:k,message_id:d,text,owner_instruction:text,...fields})).accepted,true);
+ return k;
+};
+const fk=await ctl('1',1200,{forwarded:true});
+assert.equal((await rpc(ns+'control',{message_key:fk})).status,'direct_owner_command_required');
+const qk=await ctl('3',1201,{quoted:true});
+assert.equal((await rpc(ns+'control',{message_key:qk})).status,'direct_owner_command_required');
+const groupKey='jg_'+'4'.repeat(32);
+const forbidden=async (name,args,principal='synthetic-owner')=>(await (await http('/mcp',{jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}},{'oai-authenticated-user-id':principal})).json());
+assert.ok((await forbidden(ns+'control',{message_key:groupKey})).error);
+const goodKey=await ctl('5',1202);
+assert.deepEqual(await rpc(ns+'control',{message_key:goodKey}),{status:'updated',enabled:true});
+assert.ok((await forbidden(ns+'stage',{...notice,summary:'Source https://example.com/token'})).error);
+assert.ok((await forbidden(ns+'stage',{...notice,chat_id:-1234})).error);
+assert.equal(JSON.parse((await forbidden(ns+'stage',notice,'not-owner')).result.content[0].text).status,'opted_out');
+const staged=await rpc(ns+'stage',notice);
+assert.equal(staged.status,'queued');
+assert.equal((await rpc(ns+'stage',{...notice,summary:'Changed on replay'})).duplicate,true);
+assert.notEqual(db.prepare('SELECT ciphertext FROM telegram_notices WHERE id=?').get(staged.receipt).ciphertext,notice.summary);
+assert.deepEqual((await relay({op:'tg_alert_claim'})).job,{id:staged.receipt,text:notice.summary});
+assert.equal((await relay({op:'tg_alert_claim'})).job,null);
+assert.equal((await relay({op:'tg_alert_validate',id:staged.receipt})).allowed,true);
+assert.equal((await relay({op:'tg_alert_finish',id:staged.receipt,state:'sent'})).accepted,true);
+assert.equal((await rpc(ns+'receipt',{receipt:staged.receipt})).status,'sent');
+assert.equal(db.prepare('SELECT ciphertext FROM telegram_notices WHERE id=?').get(staged.receipt).ciphertext,'');
+const otherNotice=await rpc(ns+'stage',{...notice,event_key:'b'.repeat(64)});
+assert.equal((await relay({op:'tg_alert_claim'})).job.id,otherNotice.receipt);
+const queued=await rpc(ns+'stage',{...notice,event_key:'c'.repeat(64)});
+const off=await ctl('7',1203,{text:'/updates off'});
+assert.equal((await rpc(ns+'control',{message_key:off})).enabled,false);
+assert.equal((await relay({op:'tg_alert_validate',id:otherNotice.receipt})).allowed,false);
+assert.equal((await rpc(ns+'receipt',{receipt:queued.receipt})).status,'cancelled');
+assert.equal((await rpc(ns+'control',{message_key:goodKey})).enabled,false);
+const onAgain=await ctl('8',1204);
+assert.equal((await rpc(ns+'control',{message_key:onAgain})).enabled,true);
+assert.equal((await relay({op:'tg_alert_validate',id:otherNotice.receipt})).allowed,false);
+assert.equal((await rpc(ns+'stage',notice)).status,'sent');
+assert.equal((await relay({op:'tg_alert_claim'})).job,null);
+console.log('Proactive private notices: default off, source and principal binding, duplicate suppression, encryption, explicit opt-out, and no replay.');
+}

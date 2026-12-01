@@ -78,7 +78,7 @@ In pairing, enable only the features you intend to use. For an existing installa
 
 ### Upgrade from 0.4.0
 
-Stop the one relay, deploy the updated private connector, then restart the updated relay against the original configuration and database. Do not re-pair. No database migration is needed. Old queued group messages without a routing marker cannot receive a reply; test with a fresh mention and then a direct reply with no mention. Private chat is unchanged.
+Stop the one relay, deploy the updated private connector, then restart the updated relay against the original configuration and database. Do not re-pair. For v0.5.0, apply the included `0002_proactive_notices.sql` migration through the private Site deployment. Earlier v0.4.1-only upgrades need no migration. Old queued group messages without a routing marker cannot receive a reply; test with a fresh mention and then a direct reply with no mention. Private chat is unchanged.
 
 ### If the bot is quiet
 
@@ -94,3 +94,12 @@ To stop, unsubscribe the Dot and stop the relay. To remove the installation, rev
 ### Development
 
 Run `python3 -m unittest discover -s tests -v` and `node connector/scripts/test-inbox.mjs` (Node 22+). Tests use synthetic inputs; they do not call Telegram or OpenAI. See [CHANGELOG.md](../CHANGELOG.md) for release scope.
+
+
+## Proactive updates
+
+The connector is off by default. In the **private DM** wake, route only an exact, top-level, unforwarded and unquoted `/updates on` or `/updates off` to `dots_telegram_notice_control` with that original message key. Confirm the returned state in the original conversation; one command never sends an update itself.
+
+For a scheduled or triggered job that already warrants a notice, keep the job’s authorized primary destination. If the owner opted in and it is unclear which chat they are watching, also stage a short Telegram summary with `dots_telegram_notice_stage`. Supply a SHA-256 digest of a stable job and source-event identifier (never the source body), a kind, and a summary up to 440 characters. Use the same digest on every retry. Never stage ordinary replies, group content, private links, source bodies, or sensitive details. Do not add a Telegram copy when the job has an explicit different destination. Receipts distinguish sent from queued, cancelled, expired, or delivery unknown. Do not retry an ambiguous Telegram send. The relay always uses the persisted paired chat, never a chat supplied by the job.
+
+To verify, first test the default-off path, then opt in in the paired DM; run a labelled synthetic job twice with the same digest, and check one Telegram receipt and one message. Turn it off again and verify new notices are not queued. The group-only Dot should not be given proactive delivery permissions.

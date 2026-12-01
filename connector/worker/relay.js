@@ -92,6 +92,7 @@ export async function relay(env,request) {
     p=JSON.parse(dec.decode(data.subarray(0,length)));
   }catch{return reply({error:'bad_request'},400);}
   if(!safeToken(p?.auth,env.BRIDGE_RELAY_TOKEN))return reply({error:'unauthorized'},403);
+  if (typeof p.op==='string'&&p.op.startsWith('tg_alert_')) return reply(await noticeRelay(env,p));
   if (typeof p.op==='string'&&p.op.startsWith('tg_group_')) return groupRelay(env,p);
   if (typeof p.op==='string'&&p.op.startsWith('tg_')) return tgRelay(env,p);
   const now=Date.now();
@@ -448,4 +449,116 @@ async function groupRelay(env,p){
     return reply({accepted:c.meta.changes===1});
   }
   return reply({error:'invalid_group_action'},400);
+}
+
+const noticeKey=/^[a-f0-9]{64}$/;
+const noticeReceipt=/^jn_[a-f0-9]{48}$/;
+const noticeKinds=new Set(['delivery','shopping','meeting','reminder','work','account','test']);
+const noticeTTL=15*60_000;
+const noticeRetention=30*24*60*60_000;
+const noticeDigest=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v))),b=>b.toString(16).padStart(2,'0')).join('');
+
+// Installation-specific prior owner approval, when explicitly supplied at deployment.
+// Public builds have no bootstrap approval; the owner opts in through a direct DM.
+const noticeBootstrapDigest='';
+async function noticeCommand(v,id){
+  if(v?.forwarded!==false || v.quoted!==false || typeof v.text!=='string' ||
+      v.owner_instruction!==v.text || !Number.isSafeInteger(v.message_id) || v.message_id<=0)return null;
+  if(v.text==='/updates on')return 1;
+  if(v.text==='/updates off')return 0;
+  if(noticeBootstrapDigest && await noticeDigest(id+'\n'+v.text)===noticeBootstrapDigest)return 1;
+  return null;
+}
+function noticeSummary(v){
+  if(typeof v!=='string'||v.length>440||v.trim()!==v||!v ||
+    /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]|https?:|www\.|(?:^|\s)[^\s@]+@[^\s@]+\.[^\s@]+/iu.test(v))return null;
+  return v;
+}
+async function noticeFirst(env,sql,...p){return env.DB.prepare(sql).bind(...p).first();}
+async function noticeRun(env,sql,...p){return env.DB.prepare(sql).bind(...p).run();}
+async function noticeCleanup(env,n){
+  await env.DB.batch([
+    env.DB.prepare("UPDATE telegram_notices SET state=CASE state WHEN 'sending' THEN 'delivery_unknown' ELSE 'expired' END, ciphertext='' WHERE expires_ms<=? AND state IN ('sending','queued')").bind(n),
+    env.DB.prepare('DELETE FROM telegram_notices WHERE created_ms<?').bind(n-noticeRetention)
+  ]);
+}
+export async function noticeTool(env,request,params,ok,err,queueTable){
+  if(!ready(env)||!mcpPrincipal(request))return err(-32603,'Unavailable');
+  const a=params.arguments??{}, n=Date.now();
+  const out=d=>ok({content:[{type:'text',text:JSON.stringify(d)}]});
+  const principal=await noticeDigest('notice-owner:'+request.headers.get('oai-authenticated-user-id'));
+  const action=params.name.split('_').at(-1);
+  if(action==='status'){
+    const p=await noticeFirst(env,'SELECT enabled FROM telegram_notice_preference WHERE singleton=1 AND principal=?',principal);
+    return out({enabled:p?.enabled===1});
+  }
+  if(action==='control'){
+    if(typeof a.message_key!=='string'||!/^jt_[a-f0-9]{32}$/.test(a.message_key))return err(-32602,'Invalid owner message');
+    const row=await noticeFirst(env,"SELECT content FROM "+queueTable+" WHERE id=? AND state='received' AND expires_ms>?",a.message_key,n);
+    if(!row)return out({status:'source_not_found'});
+    const v=await open(env,a.message_key,row.content);
+    const enabled=await noticeCommand(v,a.message_key);
+    if(enabled===null)return out({status:'direct_owner_command_required'});
+    const r=await noticeRun(env,`INSERT INTO telegram_notice_preference(singleton,enabled,generation,last_message_id,principal)
+      VALUES(1,?,1,?,?) ON CONFLICT(singleton) DO UPDATE SET enabled=excluded.enabled,
+      generation=telegram_notice_preference.generation+CASE WHEN telegram_notice_preference.enabled=excluded.enabled THEN 0 ELSE 1 END,
+      last_message_id=excluded.last_message_id
+      WHERE telegram_notice_preference.principal=excluded.principal AND telegram_notice_preference.last_message_id<excluded.last_message_id`,
+      enabled,v.message_id,principal);
+    const p=await noticeFirst(env,'SELECT enabled FROM telegram_notice_preference WHERE singleton=1 AND principal=?',principal);
+    if(!p)return out({status:'not_authorized'});
+    if(p.enabled!==1)await noticeRun(env,"UPDATE telegram_notices SET state='cancelled',ciphertext='' WHERE state='queued' AND NOT EXISTS(SELECT 1 FROM telegram_notice_preference p WHERE p.singleton=1 AND p.enabled=1 AND p.generation=telegram_notices.generation)");
+    return out({status:r.meta.changes===1?'updated':'unchanged',enabled:p.enabled===1});
+  }
+  if(action==='receipt'){
+    if(typeof a.receipt!=='string'||!noticeReceipt.test(a.receipt))return err(-32602,'Invalid receipt');
+    await noticeCleanup(env,n);
+    const r=await noticeFirst(env,'SELECT state FROM telegram_notices WHERE id=? AND principal=?',a.receipt,principal);
+    return out({status:r?.state??'not_found'});
+  }
+  if(action==='stage'){
+    const summary=noticeSummary(a.summary);
+    if(Object.keys(a).some(k=>!['event_key','kind','summary'].includes(k))||typeof a.event_key!=='string'||!noticeKey.test(a.event_key)||!noticeKinds.has(a.kind)||!summary)return err(-32602,'Invalid proactive notice');
+    await noticeCleanup(env,n);
+    const p=await noticeFirst(env,'SELECT generation FROM telegram_notice_preference WHERE singleton=1 AND enabled=1 AND principal=?',principal);
+    if(!p)return out({status:'opted_out'});
+    const id='jn_'+(await noticeDigest(principal+':'+a.event_key)).slice(0,48);
+    const ciphertext=await seal(env,id,{text:summary});
+    const inserted=await noticeRun(env,`INSERT OR IGNORE INTO telegram_notices(id,principal,generation,ciphertext,state,created_ms,expires_ms)
+      SELECT ?,p.principal,p.generation,?,'queued',?,? FROM telegram_notice_preference p
+      WHERE p.singleton=1 AND p.enabled=1 AND p.principal=? AND p.generation=?
+      AND (SELECT COUNT(*) FROM telegram_notices WHERE principal=p.principal AND created_ms>?)<6`,id,ciphertext,n,n+noticeTTL,principal,p.generation,n-3600000);
+    const row=await noticeFirst(env,'SELECT state FROM telegram_notices WHERE id=? AND principal=?',id,principal);
+    return out(row?{status:row.state,receipt:id,duplicate:inserted.meta.changes!==1}:{status:'not_queued'});
+  }
+  return err(-32602,'Unknown proactive notice tool');
+}
+async function noticeRelay(env,p){
+  const n=Date.now();
+  const current='EXISTS(SELECT 1 FROM telegram_notice_preference pref WHERE pref.singleton=1 AND pref.enabled=1 AND pref.generation=telegram_notices.generation AND pref.principal=telegram_notices.principal)';
+  if(p.op==='tg_alert_claim'){
+    await noticeCleanup(env,n);
+    const row=await noticeFirst(env,`SELECT id,ciphertext FROM telegram_notices WHERE state='queued' AND expires_ms>? AND ${current} ORDER BY created_ms LIMIT 1`,n);
+    if(!row)return {job:null};
+    const lock=await noticeRun(env,`UPDATE telegram_notices SET state='sending' WHERE id=? AND state='queued' AND expires_ms>? AND ${current}`,row.id,n);
+    if(lock.meta.changes!==1)return {job:null};
+    return {job:{id:row.id,text:(await open(env,row.id,row.ciphertext)).text}};
+  }
+  if(typeof p.id!=='string'||!noticeReceipt.test(p.id))return {status:'invalid'};
+  if(p.op==='tg_alert_validate')return {allowed:!!await noticeFirst(env,`SELECT id FROM telegram_notices WHERE id=? AND state='sending' AND expires_ms>? AND ${current}`,p.id,n)};
+  if(p.op==='tg_alert_finish'&&['sent','rejected','cancelled','delivery_unknown'].includes(p.state)){
+    const r=await noticeRun(env,"UPDATE telegram_notices SET state=?,ciphertext='' WHERE id=? AND state='sending'",p.state,p.id);
+    return {accepted:r.meta.changes===1};
+  }
+  return {status:'invalid'};
+}
+export function noticeDescriptors(prefix){
+  const schema=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
+  const tool=(suffix,description,inputSchema,readOnlyHint=false,openWorldHint=false)=>({name:prefix+'_telegram_notice_'+suffix,description,inputSchema,annotations:{readOnlyHint,destructiveHint:false,idempotentHint:true,openWorldHint}});
+  return [
+    tool('status','Check whether the paired owner has enabled private proactive Telegram summaries.',schema({}),true),
+    tool('control','Apply an exact direct owner /updates on or /updates off from its original private Telegram event. Never use group or forwarded text.',schema({message_key:{type:'string',pattern:'^jt_[a-f0-9]{32}$'}},['message_key'])),
+    tool('stage','Mirror one worthwhile scheduled or triggered job notice to the opted-in, paired private Telegram chat only. Use only a minimal safe summary and a stable opaque event digest. No ordinary replies, groups, source bodies, sensitive details, URLs, attachments, or selectable recipient. Confirm receipt before claiming sent.',schema({event_key:{type:'string',pattern:'^[a-f0-9]{64}$'},kind:{type:'string',enum:[...noticeKinds]},summary:{type:'string',minLength:1,maxLength:440}},['event_key','kind','summary']),false,true),
+    tool('receipt','Read delivery status by receipt. Queued and sending do not prove delivery.',schema({receipt:{type:'string',pattern:'^jn_[a-f0-9]{48}$'}},['receipt']),true)
+  ];
 }

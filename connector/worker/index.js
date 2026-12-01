@@ -1,4 +1,5 @@
-import {subscribe,unsubscribe,relay,tgTool,mediaDownload,groupTool} from './relay.js';
+import {subscribe,unsubscribe,relay,tgTool,mediaDownload,groupTool,noticeTool,noticeDescriptors} from './relay.js';
+const noticeTools=noticeDescriptors('dots');
 const headers = {'cache-control':'no-store','content-type':'application/json','x-content-type-options':'nosniff'};
 const output = (data,status=200) => new Response(JSON.stringify(data),{status,headers});
 const live = {
@@ -37,12 +38,13 @@ async function mcp(request,env) {
   const err=(code,message,data)=>output({jsonrpc:'2.0',id,error:{code,message,data}});
   if (!rpc || rpc.jsonrpc!=='2.0' || typeof rpc.method!=='string') return err(-32600,'Invalid Request');
   switch(rpc.method) {
-    case 'initialize': return ok({protocolVersion:'2025-03-26',capabilities:{tools:{},events:{}},serverInfo:{name:'telegram-dots',version:'0.3.0'}});
+    case 'initialize': return ok({protocolVersion:'2025-03-26',capabilities:{tools:{},events:{}},serverInfo:{name:'telegram-dots',version:'0.5.0'}});
     case 'notifications/initialized': return new Response(null,{status:202});
     case 'server/discover': return ok({resultType:'complete',supportedVersions:['2026-07-28'],capabilities:{tools:{},events:{}}});
     case 'ping': return ok({});
-    case 'tools/list': return ok({tools:[tgRead,tgReply,mediaRead,groupRead,groupReply]});
+    case 'tools/list': return ok({tools:[tgRead,tgReply,mediaRead,groupRead,groupReply,...noticeTools]});
     case 'tools/call':
+      if (noticeTools.some(x=>x.name===rpc.params?.name))return noticeTool(env,request,rpc.params,ok,err,'dots_telegram_queue');
       if ([tgRead.name,tgReply.name,mediaRead.name].includes(rpc.params?.name))return tgTool(env,request,rpc.params,ok,err);
       if ([groupRead.name,groupReply.name].includes(rpc.params?.name))return groupTool(env,request,rpc.params,ok,err);
       return err(-32602,'Unknown tool');
@@ -60,6 +62,6 @@ export default {async fetch(request,env) {
     if(!request.headers.get('oai-authenticated-user-id'))return output({error:'unauthorized'},403);
     return mcp(request,env);
   }
-  if(pathname==='/' && request.method==='GET') return output({service:'Telegram Dots',version:'0.3.0'});
+  if(pathname==='/' && request.method==='GET') return output({service:'Telegram Dots',version:'0.5.0'});
   return output({error:'not_found'},404);
 }};
